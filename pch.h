@@ -8,8 +8,16 @@
 #include <d2d1helper.h>
 #include <wincodec.h>
 #include <shlwapi.h>
+#include <shellapi.h>       // DragAcceptFiles, WM_DROPFILES
+#include <shlobj.h>         // IFileOpenDialog
 
 #include <string>
+#include <vector>
+#include <thread>
+#include <atomic>
+#include <mutex>
+#include <algorithm>
+#include <functional>
 #include <cmath>
 #include <cstdio>
 

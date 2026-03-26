@@ -7,6 +7,21 @@ namespace
     constexpr wchar_t kWindowTitle[] = L"JXLView";
     constexpr int     kDefaultW      = 1280;
     constexpr int     kDefaultH      = 720;
+
+    // Menu command IDs -------------------------------------------------------
+    constexpr UINT IDM_FILE_OPEN_FOLDER = 1001;
+    constexpr UINT IDM_FILE_EXIT        = 1002;
+    constexpr UINT IDM_SORT_NAME_ASC    = 1010;
+    constexpr UINT IDM_SORT_NAME_DESC   = 1011;
+    constexpr UINT IDM_SORT_DATE_ASC    = 1012;
+    constexpr UINT IDM_SORT_DATE_DESC   = 1013;
+
+    // Supported image extensions (lower case) --------------------------------
+    constexpr const wchar_t* kSupportedExts[] =
+        { L".jpg", L".jpeg", L".png", L".bmp", L".gif", L".webp", L".jxl" };
+
+    // Custom WM_APP message: background indexing finished -------------------
+    constexpr UINT WM_APP_INDEX_DONE = WM_APP + 1;
 }
 
 //=============================================================================
@@ -17,9 +32,15 @@ App::App() = default;
 
 App::~App()
 {
+    StopIndexer();   // cancel background thread before releasing resources
     DiscardDeviceResources();
     SafeRelease(m_pFactory);
     SafeRelease(m_pWIC);
+    if (m_hAccel)
+    {
+        DestroyAcceleratorTable(m_hAccel);
+        m_hAccel = nullptr;
+    }
     CoUninitialize();
 }
 
@@ -51,7 +72,8 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     hr = InitWIC();
     if (FAILED(hr)) return false;
 
-    //-- Parse command-line: a single image file path -----------------------
+    //-- Parse command-line: a single image or folder path ------------------
+    std::wstring cmdPath;
     if (lpCmdLine && lpCmdLine[0] != L'\0')
     {
         // PathUnquoteSpacesW removes surrounding double-quotes if present.
@@ -61,7 +83,7 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
         // Trim leading whitespace
         wchar_t* p = buf;
         while (*p == L' ' || *p == L'\t') ++p;
-        if (*p) m_imagePath = p;
+        if (*p) cmdPath = p;
     }
 
     //-- Win32 window -------------------------------------------------------
@@ -72,13 +94,15 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     hr = CreateDeviceResources();
     if (FAILED(hr)) return false;
 
-    //-- Decode the image if one was supplied on the command line -----------
-    if (!m_imagePath.empty())
+    //-- Accelerator table (Ctrl+O = Open Folder) ---------------------------
     {
-        if (SUCCEEDED(LoadImageBitmap(m_imagePath)))
-            UpdateTitle();
-        // Non-fatal: window shows with a placeholder if loading fails.
+        ACCEL accel[] = { { FVIRTKEY | FCONTROL, 'O', IDM_FILE_OPEN_FOLDER } };
+        m_hAccel = CreateAcceleratorTableW(accel, 1);
     }
+
+    //-- Open path supplied on the command line (if any) --------------------
+    if (!cmdPath.empty())
+        OpenPath(cmdPath);
 
     //-- Show the window (triggers first WM_PAINT with resources ready) -----
     ShowWindow(m_hwnd, nCmdShow);
@@ -95,8 +119,11 @@ int App::Run()
     MSG msg = {};
     while (GetMessageW(&msg, nullptr, 0, 0))
     {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        if (!m_hAccel || !TranslateAcceleratorW(m_hwnd, m_hAccel, &msg))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
     return static_cast<int>(msg.wParam);
 }
@@ -127,17 +154,53 @@ bool App::CreateMainWindow()
     int x, y, cx, cy;
     LoadWindowLayout(x, y, cx, cy);
 
+    //-- Build menu bar -------------------------------------------------------
+    HMENU hMenuBar = CreateMenu();
+    HMENU hFile    = CreatePopupMenu();
+    HMENU hSort    = CreatePopupMenu();
+
+    AppendMenuW(hFile, MF_STRING,    IDM_FILE_OPEN_FOLDER,
+                L"\u30d5\u30a9\u30eb\u30c0\u3092\u958b\u304f(&O)\tCtrl+O");
+    AppendMenuW(hFile, MF_SEPARATOR, 0,                   nullptr);
+    AppendMenuW(hFile, MF_STRING,    IDM_FILE_EXIT,
+                L"\u7d42\u4e86(&X)");
+
+    AppendMenuW(hSort, MF_STRING,    IDM_SORT_NAME_ASC,
+                L"\u30d5\u30a1\u30a4\u30eb\u540d \u6607\u9806(&1)");
+    AppendMenuW(hSort, MF_STRING,    IDM_SORT_NAME_DESC,
+                L"\u30d5\u30a1\u30a4\u30eb\u540d \u964d\u9806(&2)");
+    AppendMenuW(hSort, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hSort, MF_STRING,    IDM_SORT_DATE_ASC,
+                L"\u4f5c\u6210\u65e5\u6642 \u6607\u9806(&3)");
+    AppendMenuW(hSort, MF_STRING,    IDM_SORT_DATE_DESC,
+                L"\u4f5c\u6210\u65e5\u6642 \u964d\u9806(&4)");
+
+    AppendMenuW(hMenuBar, MF_POPUP,
+                reinterpret_cast<UINT_PTR>(hFile),
+                L"\u30d5\u30a1\u30a4\u30eb(&F)");
+    AppendMenuW(hMenuBar, MF_POPUP,
+                reinterpret_cast<UINT_PTR>(hSort),
+                L"\u30bd\u30fc\u30c8(&S)");
+
     m_hwnd = CreateWindowExW(
         0,
         kClassName,
         kWindowTitle,
         WS_OVERLAPPEDWINDOW,
         x, y, cx, cy,
-        nullptr, nullptr,
+        nullptr, hMenuBar,
         m_hInst,
         this);   // passed as lpCreateParams; retrieved in WM_NCCREATE
 
-    return m_hwnd != nullptr;
+    if (!m_hwnd)
+    {
+        DestroyMenu(hMenuBar);   // also destroys child menus
+        return false;
+    }
+
+    DragAcceptFiles(m_hwnd, TRUE);
+    UpdateSortMenu();
+    return true;
 }
 
 //=============================================================================
@@ -317,16 +380,33 @@ void App::Render()
 
 void App::UpdateTitle()
 {
-    if (m_imagePath.empty())
+    // With a file list: "filename (N/Total) - JXLView"
+    if (!m_files.empty() && m_currentIndex >= 0)
     {
-        SetWindowTextW(m_hwnd, kWindowTitle);
+        const wchar_t* name =
+            PathFindFileNameW(m_files[m_currentIndex].path.c_str());
+        wchar_t idx[32];
+        swprintf_s(idx, L" (%d/%d)", m_currentIndex + 1, (int)m_files.size());
+        std::wstring t = name;
+        t += idx;
+        t += L" - ";
+        t += kWindowTitle;
+        SetWindowTextW(m_hwnd, t.c_str());
         return;
     }
-    const wchar_t* name = PathFindFileNameW(m_imagePath.c_str());
-    std::wstring title  = name;
-    title += L" - ";
-    title += kWindowTitle;
-    SetWindowTextW(m_hwnd, title.c_str());
+
+    // Fallback (no list, or single-image mode)
+    if (!m_imagePath.empty())
+    {
+        const wchar_t* name = PathFindFileNameW(m_imagePath.c_str());
+        std::wstring t = name;
+        t += L" - ";
+        t += kWindowTitle;
+        SetWindowTextW(m_hwnd, t.c_str());
+        return;
+    }
+
+    SetWindowTextW(m_hwnd, kWindowTitle);
 }
 
 //=============================================================================
@@ -451,7 +531,362 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         PostQuitMessage(0);
         return 0;
 
+    case WM_COMMAND:
+        switch (LOWORD(wParam))
+        {
+        case IDM_FILE_OPEN_FOLDER:
+            OpenFolderDialog();
+            break;
+        case IDM_FILE_EXIT:
+            DestroyWindow(m_hwnd);
+            break;
+        case IDM_SORT_NAME_ASC:
+            m_sortMode = SortMode::NameAsc;
+            SortFileList();  UpdateSortMenu();  UpdateTitle();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            break;
+        case IDM_SORT_NAME_DESC:
+            m_sortMode = SortMode::NameDesc;
+            SortFileList();  UpdateSortMenu();  UpdateTitle();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            break;
+        case IDM_SORT_DATE_ASC:
+            m_sortMode = SortMode::DateAsc;
+            SortFileList();  UpdateSortMenu();  UpdateTitle();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            break;
+        case IDM_SORT_DATE_DESC:
+            m_sortMode = SortMode::DateDesc;
+            SortFileList();  UpdateSortMenu();  UpdateTitle();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            break;
+        }
+        return 0;
+
+    case WM_DROPFILES:
+        {
+            HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+            wchar_t buf[MAX_PATH] = {};
+            if (DragQueryFileW(hDrop, 0, buf, MAX_PATH) > 0)
+                OpenPath(buf);
+            DragFinish(hDrop);
+        }
+        return 0;
+
+    case WM_APP_INDEX_DONE:
+        {
+            std::vector<FileEntry> incoming;
+            {
+                std::lock_guard<std::mutex> lk(m_pendingMutex);
+                incoming = std::move(m_pendingFiles);
+            }
+            if (!incoming.empty())
+            {
+                m_files = std::move(incoming);
+                SortFileList();
+
+                int target = 0;
+                if (!m_pendingStartPath.empty())
+                {
+                    for (int i = 0; i < (int)m_files.size(); ++i)
+                    {
+                        if (_wcsicmp(m_files[i].path.c_str(),
+                                     m_pendingStartPath.c_str()) == 0)
+                        {
+                            target = i;
+                            break;
+                        }
+                    }
+                    m_pendingStartPath.clear();
+                }
+                NavigateTo(m_files.empty() ? -1 : target);
+            }
+        }
+        return 0;
+
     default:
         return DefWindowProcW(m_hwnd, msg, wParam, lParam);
     }
+}
+
+//=============================================================================
+// OpenFolderDialog  –  IFileOpenDialog でフォルダを選択
+//=============================================================================
+
+void App::OpenFolderDialog()
+{
+    IFileOpenDialog* pDlg = nullptr;
+    HRESULT hr = CoCreateInstance(
+        CLSID_FileOpenDialog, nullptr,
+        CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pDlg));
+    if (FAILED(hr)) return;
+
+    FILEOPENDIALOGOPTIONS opts = 0;
+    pDlg->GetOptions(&opts);
+    pDlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+
+    if (SUCCEEDED(pDlg->Show(m_hwnd)))
+    {
+        IShellItem* pItem = nullptr;
+        if (SUCCEEDED(pDlg->GetResult(&pItem)))
+        {
+            PWSTR pszPath = nullptr;
+            if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath)))
+            {
+                OpenPath(pszPath);
+                CoTaskMemFree(pszPath);
+            }
+            pItem->Release();
+        }
+    }
+    pDlg->Release();
+}
+
+//=============================================================================
+// OpenPath  –  ファイルまたはフォルダを開く共通エントリポイント
+//=============================================================================
+
+void App::OpenPath(const std::wstring& path)
+{
+    if (path.empty()) return;
+
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) return;
+
+    if (attr & FILE_ATTRIBUTE_DIRECTORY)
+    {
+        // フォルダ: インデックス構築後、先頭画像を表示
+        m_pendingStartPath.clear();
+        StartIndexing(path);
+    }
+    else
+    {
+        // ファイル: 即時表示しながらバックグラウンドで親フォルダをインデックス
+        m_pendingStartPath = path;
+
+        if (_wcsicmp(path.c_str(), m_imagePath.c_str()) != 0)
+        {
+            m_imagePath = path;
+            SafeRelease(m_pBitmap);
+            if (m_pRT)
+                (void)LoadImageBitmap(m_imagePath);
+        }
+        UpdateTitle();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+
+        // 親フォルダをバックグラウンドでインデックス
+        wchar_t parent[MAX_PATH];
+        wcsncpy_s(parent, path.c_str(), _TRUNCATE);
+        PathRemoveFileSpecW(parent);
+        StartIndexing(parent);
+    }
+}
+
+//=============================================================================
+// StartIndexing  –  バックグラウンドインデクサを起動
+//=============================================================================
+
+void App::StartIndexing(const std::wstring& folder)
+{
+    StopIndexer();   // 既存スレッドをキャンセル・待機
+
+    const int rawDepth = GetPrivateProfileIntW(
+        L"Folder", L"SubfolderDepth", 0, m_configPath.c_str());
+    const int maxDepth = std::max(0, std::min(10, rawDepth));
+
+    m_cancelIndex.store(false);
+    m_indexThread = std::thread(&App::IndexerThread, this, folder, maxDepth);
+}
+
+//=============================================================================
+// StopIndexer  –  インデクサをキャンセルしてスレッドを待機
+//=============================================================================
+
+void App::StopIndexer()
+{
+    m_cancelIndex.store(true);
+    if (m_indexThread.joinable())
+        m_indexThread.join();
+    m_cancelIndex.store(false);
+
+    std::lock_guard<std::mutex> lk(m_pendingMutex);
+    m_pendingFiles.clear();
+}
+
+//=============================================================================
+// IndexerThread  –  バックグラウンドスレッドのエントリポイント
+//=============================================================================
+
+void App::IndexerThread(std::wstring folder, int maxDepth)
+{
+    std::vector<FileEntry> result;
+    result.reserve(1024);
+
+    IndexFolderRecurse(folder, 0, maxDepth, result);
+
+    if (!m_cancelIndex.load())
+    {
+        {
+            std::lock_guard<std::mutex> lk(m_pendingMutex);
+            m_pendingFiles = std::move(result);
+        }
+        PostMessageW(m_hwnd, WM_APP_INDEX_DONE, 0, 0);
+    }
+}
+
+//=============================================================================
+// IndexFolderRecurse  –  再帰的にファイルを列挙（バックグラウンドスレッドから呼出）
+//=============================================================================
+
+void App::IndexFolderRecurse(const std::wstring& dir, int depth, int maxDepth,
+                              std::vector<FileEntry>& out)
+{
+    if (m_cancelIndex.load()) return;
+
+    const std::wstring pattern = dir + L"\\*";
+    WIN32_FIND_DATAW fd = {};
+    HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+
+    do
+    {
+        if (m_cancelIndex.load()) break;
+
+        // "." と ".." をスキップ
+        if (fd.cFileName[0] == L'.' &&
+            (fd.cFileName[1] == L'\0' ||
+             (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))
+            continue;
+
+        const std::wstring fullPath = dir + L"\\" + fd.cFileName;
+
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            if (depth < maxDepth)
+                IndexFolderRecurse(fullPath, depth + 1, maxDepth, out);
+        }
+        else
+        {
+            const wchar_t* ext = PathFindExtensionW(fd.cFileName);
+            for (const wchar_t* e : kSupportedExts)
+            {
+                if (_wcsicmp(ext, e) == 0)
+                {
+                    FileEntry entry;
+                    entry.path         = fullPath;
+                    entry.name         = fd.cFileName;
+                    entry.creationTime = fd.ftCreationTime;
+                    out.push_back(std::move(entry));
+                    break;
+                }
+            }
+        }
+    } while (FindNextFileW(hFind, &fd));
+
+    FindClose(hFind);
+}
+
+//=============================================================================
+// SortFileList  –  m_sortMode に従って m_files をソート
+//=============================================================================
+
+void App::SortFileList()
+{
+    if (m_files.empty()) return;
+
+    // ソート後も現在のファイルを追跡するためパスを保存
+    std::wstring currentPath;
+    if (m_currentIndex >= 0 && m_currentIndex < (int)m_files.size())
+        currentPath = m_files[m_currentIndex].path;
+
+    switch (m_sortMode)
+    {
+    case SortMode::NameAsc:
+        std::sort(m_files.begin(), m_files.end(),
+            [](const FileEntry& a, const FileEntry& b)
+            { return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; });
+        break;
+    case SortMode::NameDesc:
+        std::sort(m_files.begin(), m_files.end(),
+            [](const FileEntry& a, const FileEntry& b)
+            { return _wcsicmp(a.name.c_str(), b.name.c_str()) > 0; });
+        break;
+    case SortMode::DateAsc:
+        std::sort(m_files.begin(), m_files.end(),
+            [](const FileEntry& a, const FileEntry& b)
+            { return CompareFileTime(&a.creationTime, &b.creationTime) < 0; });
+        break;
+    case SortMode::DateDesc:
+        std::sort(m_files.begin(), m_files.end(),
+            [](const FileEntry& a, const FileEntry& b)
+            { return CompareFileTime(&a.creationTime, &b.creationTime) > 0; });
+        break;
+    }
+
+    // ソート後に現在のインデックスを復元
+    if (!currentPath.empty())
+    {
+        for (int i = 0; i < (int)m_files.size(); ++i)
+        {
+            if (_wcsicmp(m_files[i].path.c_str(), currentPath.c_str()) == 0)
+            {
+                m_currentIndex = i;
+                return;
+            }
+        }
+        m_currentIndex = 0;  // フォールバック
+    }
+}
+
+//=============================================================================
+// NavigateTo  –  指定インデックスの画像に移動
+//=============================================================================
+
+void App::NavigateTo(int index)
+{
+    if (m_files.empty() || index < 0 || index >= (int)m_files.size())
+    {
+        m_currentIndex = -1;
+        m_imagePath.clear();
+        SafeRelease(m_pBitmap);
+        UpdateTitle();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    m_currentIndex = index;
+    const std::wstring& newPath = m_files[index].path;
+
+    // 同じファイルが既にロード済みならビットマップを再利用
+    if (_wcsicmp(newPath.c_str(), m_imagePath.c_str()) != 0)
+    {
+        m_imagePath = newPath;
+        SafeRelease(m_pBitmap);
+        if (m_pRT)
+            (void)LoadImageBitmap(m_imagePath);
+    }
+
+    UpdateTitle();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+//=============================================================================
+// UpdateSortMenu  –  ソートメニューのラジオチェックを現在のモードに同期
+//=============================================================================
+
+void App::UpdateSortMenu()
+{
+    HMENU hBar = GetMenu(m_hwnd);
+    if (!hBar) return;
+    HMENU hSort = GetSubMenu(hBar, 1);  // インデックス 1 = ソートメニュー
+    if (!hSort) return;
+
+    const UINT ids[] = {
+        IDM_SORT_NAME_ASC, IDM_SORT_NAME_DESC,
+        IDM_SORT_DATE_ASC, IDM_SORT_DATE_DESC
+    };
+    const UINT sel = ids[static_cast<int>(m_sortMode)];
+    CheckMenuRadioItem(hSort,
+        IDM_SORT_NAME_ASC, IDM_SORT_DATE_DESC,
+        sel, MF_BYCOMMAND);
 }

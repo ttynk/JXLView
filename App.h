@@ -1,7 +1,24 @@
 #pragma once
 #include "pch.h"
 
-// Application class encapsulating all Win32 / Direct2D / WIC state for Phase 1.
+//=============================================================================
+// File list entry (Phase 2)
+//=============================================================================
+struct FileEntry
+{
+    std::wstring path;
+    std::wstring name;
+    FILETIME     creationTime = {};
+};
+
+//=============================================================================
+// Sort modes (matches config.ini DefaultSort values)
+//=============================================================================
+enum class SortMode { NameAsc, NameDesc, DateAsc, DateDesc };
+
+//=============================================================================
+// Application class encapsulating all Win32 / Direct2D / WIC state.
+//=============================================================================
 class App
 {
 public:
@@ -20,6 +37,7 @@ private:
     //------------------------------------------------------------------------
     HINSTANCE m_hInst  = nullptr;
     HWND      m_hwnd   = nullptr;
+    HACCEL    m_hAccel = nullptr;
 
     //------------------------------------------------------------------------
     // Direct2D  (device-independent)
@@ -40,29 +58,57 @@ private:
     //------------------------------------------------------------------------
     // State
     //------------------------------------------------------------------------
-    std::wstring m_imagePath;   // currently loaded image (empty if none)
+    std::wstring m_imagePath;   // currently displayed image path
     std::wstring m_configPath;  // absolute path to config.ini
+
+    //------------------------------------------------------------------------
+    // File list (Phase 2)
+    //------------------------------------------------------------------------
+    std::vector<FileEntry>  m_files;
+    int                     m_currentIndex  = -1;
+    SortMode                m_sortMode      = SortMode::NameAsc;
+    std::wstring            m_pendingStartPath; // preferred file after indexing
+
+    //------------------------------------------------------------------------
+    // Background indexer (Phase 2)
+    //------------------------------------------------------------------------
+    std::thread             m_indexThread;
+    std::atomic<bool>       m_cancelIndex{false};
+    std::mutex              m_pendingMutex;
+    std::vector<FileEntry>  m_pendingFiles;  // staging area for background thread
 
     //------------------------------------------------------------------------
     // Setup helpers
     //------------------------------------------------------------------------
     bool    RegisterWindowClass();
-    bool    CreateMainWindow();   // creates but does NOT show the window
+    bool    CreateMainWindow();
     HRESULT InitD2D();
     HRESULT InitWIC();
 
     //------------------------------------------------------------------------
     // Device-dependent resource management
     //------------------------------------------------------------------------
-    HRESULT CreateDeviceResources();   // idempotent; recreates after device loss
-    void    DiscardDeviceResources();  // releases RT and bitmap
+    HRESULT CreateDeviceResources();
+    void    DiscardDeviceResources();
 
     //------------------------------------------------------------------------
-    // Image
+    // Image loading
     //------------------------------------------------------------------------
-    // Decodes 'path' via WIC and stores result in m_pBitmap.
-    // Requires m_pRT to exist.
     HRESULT LoadImageBitmap(const std::wstring& path);
+
+    //------------------------------------------------------------------------
+    // File management (Phase 2)
+    //------------------------------------------------------------------------
+    void OpenFolderDialog();
+    void OpenPath(const std::wstring& path);
+    void StartIndexing(const std::wstring& folder);
+    void StopIndexer();
+    void IndexerThread(std::wstring folder, int maxDepth);
+    void IndexFolderRecurse(const std::wstring& dir, int depth, int maxDepth,
+                            std::vector<FileEntry>& out);
+    void SortFileList();
+    void NavigateTo(int index);
+    void UpdateSortMenu();
 
     //------------------------------------------------------------------------
     // Rendering / UI helpers

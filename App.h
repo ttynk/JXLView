@@ -35,9 +35,15 @@ private:
     //------------------------------------------------------------------------
     // Win32
     //------------------------------------------------------------------------
-    HINSTANCE m_hInst  = nullptr;
-    HWND      m_hwnd   = nullptr;
-    HACCEL    m_hAccel = nullptr;
+    HINSTANCE m_hInst        = nullptr;
+    HWND      m_hwnd         = nullptr;
+    HACCEL    m_hAccel       = nullptr;
+
+    //------------------------------------------------------------------------
+    // Phase 3: seekbar controls
+    //------------------------------------------------------------------------
+    HWND      m_hwndTrackBar = nullptr;
+    HWND      m_hwndLabel    = nullptr;
 
     //------------------------------------------------------------------------
     // Direct2D  (device-independent)
@@ -113,8 +119,10 @@ private:
     //------------------------------------------------------------------------
     // Rendering / UI helpers
     //------------------------------------------------------------------------
-    void Render();
-    void UpdateTitle();
+    void        Render();
+    void        UpdateTitle();
+    void        UpdateTrackBar();
+    D2D1_SIZE_U GetImageAreaSize() const;
 
     //------------------------------------------------------------------------
     // Window layout (config.ini [Window])

@@ -22,6 +22,12 @@ namespace
 
     // Custom WM_APP message: background indexing finished -------------------
     constexpr UINT WM_APP_INDEX_DONE = WM_APP + 1;
+
+    // Phase 3: seekbar layout constants ------------------------------------
+    constexpr int  kTrackBarH   = 30;    // height of the seekbar strip (px)
+    constexpr int  kLabelW      = 90;    // width of the "N/Total" label (px)
+    constexpr UINT IDC_TRACKBAR = 2001;
+    constexpr UINT IDC_LABEL    = 2002;
 }
 
 //=============================================================================
@@ -63,6 +69,14 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     HRESULT hr = CoInitializeEx(nullptr,
         COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(hr)) return false;
+
+    //-- Common Controls (required for TrackBar / seekbar) ------------------
+    {
+        INITCOMMONCONTROLSEX icex = {};
+        icex.dwSize = sizeof(icex);
+        icex.dwICC  = ICC_WIN95_CLASSES;
+        InitCommonControlsEx(&icex);
+    }
 
     //-- Direct2D factory (device-independent) ------------------------------
     hr = InitD2D();
@@ -200,6 +214,28 @@ bool App::CreateMainWindow()
 
     DragAcceptFiles(m_hwnd, TRUE);
     UpdateSortMenu();
+
+    //-- Phase 3: seekbar (TrackBar) and position label at bottom ----------
+    {
+        RECT rcClient = {};
+        GetClientRect(m_hwnd, &rcClient);
+        const int fullW = rcClient.right;
+        const int fullH = rcClient.bottom;
+        const int imgH  = fullH > kTrackBarH ? fullH - kTrackBarH : 0;
+
+        m_hwndTrackBar = CreateWindowExW(
+            0, TRACKBAR_CLASSW, nullptr,
+            WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS | TBS_TOOLTIPS,
+            0, imgH, fullW - kLabelW, kTrackBarH,
+            m_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(IDC_TRACKBAR)), m_hInst, nullptr);
+
+        m_hwndLabel = CreateWindowExW(
+            0, L"STATIC", L"0/0",
+            WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
+            fullW - kLabelW, imgH, kLabelW, kTrackBarH,
+            m_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(IDC_LABEL)), m_hInst, nullptr);
+    }
+
     return true;
 }
 
@@ -233,14 +269,13 @@ HRESULT App::CreateDeviceResources()
 {
     if (m_pRT) return S_OK;  // already created
 
-    RECT rc = {};
-    GetClientRect(m_hwnd, &rc);
+    const D2D1_SIZE_U sz = GetImageAreaSize();
 
     HRESULT hr = m_pFactory->CreateHwndRenderTarget(
         D2D1::RenderTargetProperties(),
         D2D1::HwndRenderTargetProperties(
             m_hwnd,
-            D2D1::SizeU(rc.right - rc.left, rc.bottom - rc.top)),
+            sz),
         &m_pRT);
 
     // After device-loss recovery: reload the bitmap we had before
@@ -512,7 +547,23 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_SIZE:
         if (wParam != SIZE_MINIMIZED && m_pRT)
         {
-            m_pRT->Resize(D2D1::SizeU(LOWORD(lParam), HIWORD(lParam)));
+            const UINT fullW = LOWORD(lParam);
+            const UINT fullH = HIWORD(lParam);
+            // Image area excludes the seekbar strip at the bottom
+            const UINT imgH  = fullH > static_cast<UINT>(kTrackBarH)
+                               ? fullH - static_cast<UINT>(kTrackBarH) : 1u;
+            m_pRT->Resize(D2D1::SizeU(fullW, imgH));
+            // Reposition seekbar controls
+            if (m_hwndTrackBar)
+                SetWindowPos(m_hwndTrackBar, nullptr,
+                    0, static_cast<int>(imgH),
+                    static_cast<int>(fullW) - kLabelW, kTrackBarH,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            if (m_hwndLabel)
+                SetWindowPos(m_hwndLabel, nullptr,
+                    static_cast<int>(fullW) - kLabelW, static_cast<int>(imgH),
+                    kLabelW, kTrackBarH,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
         return 0;
@@ -542,22 +593,22 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             break;
         case IDM_SORT_NAME_ASC:
             m_sortMode = SortMode::NameAsc;
-            SortFileList();  UpdateSortMenu();  UpdateTitle();
+            SortFileList();  UpdateSortMenu();  UpdateTitle();  UpdateTrackBar();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
         case IDM_SORT_NAME_DESC:
             m_sortMode = SortMode::NameDesc;
-            SortFileList();  UpdateSortMenu();  UpdateTitle();
+            SortFileList();  UpdateSortMenu();  UpdateTitle();  UpdateTrackBar();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
         case IDM_SORT_DATE_ASC:
             m_sortMode = SortMode::DateAsc;
-            SortFileList();  UpdateSortMenu();  UpdateTitle();
+            SortFileList();  UpdateSortMenu();  UpdateTitle();  UpdateTrackBar();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
         case IDM_SORT_DATE_DESC:
             m_sortMode = SortMode::DateDesc;
-            SortFileList();  UpdateSortMenu();  UpdateTitle();
+            SortFileList();  UpdateSortMenu();  UpdateTitle();  UpdateTrackBar();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
         }
@@ -570,6 +621,59 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             if (DragQueryFileW(hDrop, 0, buf, MAX_PATH) > 0)
                 OpenPath(buf);
             DragFinish(hDrop);
+        }
+        return 0;
+
+    // Phase 3 ──────────────────────────────────────────────────────────────
+    case WM_KEYDOWN:
+        if (!m_files.empty())
+        {
+            switch (wParam)
+            {
+            case VK_RIGHT:
+            case VK_DOWN:
+                if (m_currentIndex < (int)m_files.size() - 1)
+                    NavigateTo(m_currentIndex + 1);
+                break;
+            case VK_LEFT:
+            case VK_UP:
+                if (m_currentIndex > 0)
+                    NavigateTo(m_currentIndex - 1);
+                break;
+            // PgDn / PgUp: in single-image mode behave like next/prev
+            case VK_NEXT:
+                if (m_currentIndex < (int)m_files.size() - 1)
+                    NavigateTo(m_currentIndex + 1);
+                break;
+            case VK_PRIOR:
+                if (m_currentIndex > 0)
+                    NavigateTo(m_currentIndex - 1);
+                break;
+            }
+        }
+        return 0;
+
+    case WM_MOUSEWHEEL:
+        if (!m_files.empty())
+        {
+            // Single-image mode: one wheel notch = ±1 image
+            const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            if (delta < 0 && m_currentIndex < (int)m_files.size() - 1)
+                NavigateTo(m_currentIndex + 1);
+            else if (delta > 0 && m_currentIndex > 0)
+                NavigateTo(m_currentIndex - 1);
+        }
+        return 0;
+
+    case WM_HSCROLL:
+        // Seekbar drag / click → navigate to the selected position
+        if (m_hwndTrackBar &&
+            reinterpret_cast<HWND>(lParam) == m_hwndTrackBar)
+        {
+            const int pos = static_cast<int>(
+                SendMessageW(m_hwndTrackBar, TBM_GETPOS, 0, 0));
+            if (pos != m_currentIndex)
+                NavigateTo(pos);
         }
         return 0;
 
@@ -867,6 +971,7 @@ void App::NavigateTo(int index)
     }
 
     UpdateTitle();
+    UpdateTrackBar();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -889,4 +994,49 @@ void App::UpdateSortMenu()
     CheckMenuRadioItem(hSort,
         IDM_SORT_NAME_ASC, IDM_SORT_DATE_DESC,
         sel, MF_BYCOMMAND);
+}
+
+//=============================================================================
+// GetImageAreaSize  –  D2D レンダーターゲットのサイズ（シークバー分を除いた画像エリア）
+//=============================================================================
+
+D2D1_SIZE_U App::GetImageAreaSize() const
+{
+    RECT rc = {};
+    GetClientRect(m_hwnd, &rc);
+    const UINT fullW = static_cast<UINT>(rc.right  - rc.left);
+    const UINT fullH = static_cast<UINT>(rc.bottom - rc.top);
+    // Guarantee at least 1 pixel in each dimension to avoid D2D errors
+    const UINT w     = fullW > 0 ? fullW : 1u;
+    const UINT h     = fullH > static_cast<UINT>(kTrackBarH)
+                       ? fullH - static_cast<UINT>(kTrackBarH) : 1u;
+    return D2D1::SizeU(w, h);
+}
+
+//=============================================================================
+// UpdateTrackBar  –  シークバーのレンジ・位置・ラベルを現在のインデックスに同期
+//=============================================================================
+
+void App::UpdateTrackBar()
+{
+    if (!m_hwndTrackBar || !m_hwndLabel) return;
+
+    const int total = static_cast<int>(m_files.size());
+    if (total <= 0 || m_currentIndex < 0)
+    {
+        SendMessageW(m_hwndTrackBar, TBM_SETRANGE, FALSE, MAKELPARAM(0, 0));
+        SendMessageW(m_hwndTrackBar, TBM_SETPOS,   TRUE,  0);
+        SetWindowTextW(m_hwndLabel, L"0/0");
+        return;
+    }
+
+    // TBM_SETRANGE: wParam=redraw, lParam=MAKELPARAM(min,max)
+    SendMessageW(m_hwndTrackBar, TBM_SETRANGE, FALSE,
+                 MAKELPARAM(0, total - 1));
+    SendMessageW(m_hwndTrackBar, TBM_SETPOS,   TRUE,
+                 static_cast<LPARAM>(m_currentIndex));
+
+    wchar_t buf[32];
+    swprintf_s(buf, L"%d/%d", m_currentIndex + 1, total);
+    SetWindowTextW(m_hwndLabel, buf);
 }

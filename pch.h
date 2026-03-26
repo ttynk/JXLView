@@ -10,6 +10,7 @@
 #include <shlwapi.h>
 #include <shellapi.h>       // DragAcceptFiles, WM_DROPFILES
 #include <shlobj.h>         // IFileOpenDialog
+#include <commctrl.h>       // TrackBar (Common Controls)
 
 #include <string>
 #include <vector>

@@ -18,6 +18,23 @@ struct FileEntry
 enum class SortMode { NameAsc, NameDesc, DateAsc, DateDesc };
 
 //=============================================================================
+// View modes (Phase 5)
+//=============================================================================
+enum class ViewMode { SingleImage, VerticalScroll };
+
+//=============================================================================
+// Per-image slot for vertical scroll mode (Phase 5)
+//=============================================================================
+struct ImageSlot
+{
+    ID2D1Bitmap* pBitmap     = nullptr;
+    UINT         imageWidth  = 0;      // raw pixel width  (0 = unknown)
+    UINT         imageHeight = 0;      // raw pixel height (0 = unknown)
+    bool         sizeKnown   = false;
+    bool         decodeFailed = false;
+};
+
+//=============================================================================
 // Application class encapsulating all Win32 / Direct2D / WIC state.
 //=============================================================================
 class App
@@ -90,6 +107,16 @@ private:
     std::wstring            m_pendingStartPath; // preferred file after indexing
 
     //------------------------------------------------------------------------
+    // Phase 5: vertical scroll view state
+    //------------------------------------------------------------------------
+    ViewMode                m_viewMode       = ViewMode::SingleImage;
+    double                  m_scrollY        = 0.0;
+    int                     m_gapPx          = 4;
+    int                     m_wheelScrollPx  = 200;
+    float                   m_defaultSlotH   = 600.0f;
+    std::vector<ImageSlot>  m_slots;
+
+    //------------------------------------------------------------------------
     // Background indexer (Phase 2)
     //------------------------------------------------------------------------
     std::thread             m_indexThread;
@@ -129,7 +156,24 @@ private:
                             std::vector<FileEntry>& out);
     void SortFileList();
     void NavigateTo(int index);
-    void UpdateSortMenu();
+
+    // Phase 5: vertical scroll view
+    void    SwitchViewMode(ViewMode mode);
+    void    RenderSingleImage();
+    void    RenderVerticalScroll();
+    void    ClearSlots();
+    void    EnsureBitmapLoaded(int index);
+    void    ReleaseOffscreenBitmaps(int firstKeep, int lastKeep);
+    float   GetSlotDisplayHeight(int index) const;
+    float   GetSlotDisplayWidth(int index) const;
+    double  GetImageY(int index) const;
+    double  GetTotalVirtualHeight() const;
+    void    ScrollBy(double dy);
+    void    ScrollToImage(int index);
+    int     FindFocusImage() const;
+    void    ClampScrollY();
+    void    UpdateViewMenu();
+    void    UpdateSortMenu();
 
     //------------------------------------------------------------------------
     // Rendering / UI helpers

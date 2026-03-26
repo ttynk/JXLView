@@ -15,6 +15,8 @@ namespace
     constexpr UINT IDM_SORT_NAME_DESC   = 1011;
     constexpr UINT IDM_SORT_DATE_ASC    = 1012;
     constexpr UINT IDM_SORT_DATE_DESC   = 1013;
+    constexpr UINT IDM_VIEW_SINGLE      = 1020;
+    constexpr UINT IDM_VIEW_VSCROLL     = 1021;
 
     // Supported image extensions (lower case) --------------------------------
     constexpr const wchar_t* kSupportedExts[] =
@@ -39,6 +41,7 @@ App::App() = default;
 App::~App()
 {
     StopIndexer();   // cancel background thread before releasing resources
+    ClearSlots();    // Phase 5: release slot bitmaps
     DiscardDeviceResources();
     SafeRelease(m_pTextFormat);
     SafeRelease(m_pDWrite);
@@ -73,6 +76,14 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
             L"ImageLimit", L"MaxPixels", 150000000, m_configPath.c_str());
         m_maxPixels = (raw > 0) ? static_cast<UINT64>(raw) : 150'000'000ULL;
     }
+
+    //-- Scroll gap and wheel scroll from config.ini -------------------------
+    m_gapPx = GetPrivateProfileIntW(
+        L"View", L"ScrollGapPx", 4, m_configPath.c_str());
+    if (m_gapPx < 0) m_gapPx = 4;
+    m_wheelScrollPx = GetPrivateProfileIntW(
+        L"Navigation", L"WheelScrollPx", 200, m_configPath.c_str());
+    if (m_wheelScrollPx < 1) m_wheelScrollPx = 200;
 
     //-- COM ----------------------------------------------------------------
     HRESULT hr = CoInitializeEx(nullptr,
@@ -183,6 +194,7 @@ bool App::CreateMainWindow()
     //-- Build menu bar -------------------------------------------------------
     HMENU hMenuBar = CreateMenu();
     HMENU hFile    = CreatePopupMenu();
+    HMENU hView    = CreatePopupMenu();
     HMENU hSort    = CreatePopupMenu();
 
     AppendMenuW(hFile, MF_STRING,    IDM_FILE_OPEN_FOLDER,
@@ -201,9 +213,17 @@ bool App::CreateMainWindow()
     AppendMenuW(hSort, MF_STRING,    IDM_SORT_DATE_DESC,
                 L"\u4f5c\u6210\u65e5\u6642 \u964d\u9806(&4)");
 
+    AppendMenuW(hView, MF_STRING,    IDM_VIEW_SINGLE,
+                L"1\u679a\u8868\u793a(&S)");
+    AppendMenuW(hView, MF_STRING,    IDM_VIEW_VSCROLL,
+                L"\u7e26\u30b9\u30af\u30ed\u30fc\u30eb(&V)");
+
     AppendMenuW(hMenuBar, MF_POPUP,
                 reinterpret_cast<UINT_PTR>(hFile),
                 L"\u30d5\u30a1\u30a4\u30eb(&F)");
+    AppendMenuW(hMenuBar, MF_POPUP,
+                reinterpret_cast<UINT_PTR>(hView),
+                L"\u8868\u793a(&V)");
     AppendMenuW(hMenuBar, MF_POPUP,
                 reinterpret_cast<UINT_PTR>(hSort),
                 L"\u30bd\u30fc\u30c8(&S)");
@@ -226,6 +246,7 @@ bool App::CreateMainWindow()
 
     DragAcceptFiles(m_hwnd, TRUE);
     UpdateSortMenu();
+    UpdateViewMenu();
 
     //-- Phase 3: seekbar (TrackBar) and position label at bottom ----------
     {
@@ -338,6 +359,12 @@ HRESULT App::CreateDeviceResources()
 void App::DiscardDeviceResources()
 {
     SafeRelease(m_pBitmap);
+    // Phase 5: release device-dependent slot bitmaps (keep size info)
+    for (auto& s : m_slots)
+    {
+        SafeRelease(s.pBitmap);
+        s.decodeFailed = false;  // allow retry after device recreation
+    }
     SafeRelease(m_pRT);
 }
 
@@ -384,16 +411,27 @@ HRESULT App::LoadImageBitmap(const std::wstring& path)
 }
 
 //=============================================================================
-// Render
+// Render  (dispatches to mode-specific renderer)
 //=============================================================================
 
 void App::Render()
 {
-    // Lazily create / recover device resources
+    if (m_viewMode == ViewMode::VerticalScroll)
+        RenderVerticalScroll();
+    else
+        RenderSingleImage();
+}
+
+//=============================================================================
+// RenderSingleImage  – original single-image rendering (Phase 1)
+//=============================================================================
+
+void App::RenderSingleImage()
+{
     if (FAILED(CreateDeviceResources())) return;
 
     m_pRT->BeginDraw();
-    m_pRT->Clear(D2D1::ColorF(0x1A1A1A));  // dark background
+    m_pRT->Clear(D2D1::ColorF(0x1A1A1A));
 
     if (m_pBitmap)
     {
@@ -405,15 +443,10 @@ void App::Render()
         const float clipW = rtSize.width;
         const float clipH = rtSize.height;
 
-        // "Fit width, shrink only": scale down only when wider than the window.
-        // D2D1_BITMAP_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC is available in
-        // D2D 1.1 (ID2D1DeviceContext); the basic HwndRenderTarget supports
-        // LINEAR as the highest-quality mode and is sufficient for Phase 1.
         const float scale = (imgW > clipW) ? (clipW / imgW) : 1.0f;
         const float drawW = imgW * scale;
         const float drawH = imgH * scale;
 
-        // Centre the image
         const float x = floorf((clipW - drawW) * 0.5f);
         const float y = floorf((clipH - drawH) * 0.5f);
 
@@ -425,7 +458,6 @@ void App::Render()
     }
     else if (!m_errorMessage.empty() && m_pDWrite && m_pTextFormat)
     {
-        // エラーメッセージをウィンドウ中央に描画
         const D2D1_SIZE_F rtSize = m_pRT->GetSize();
         ID2D1SolidColorBrush* pBrush = nullptr;
         if (SUCCEEDED(m_pRT->CreateSolidColorBrush(
@@ -442,7 +474,131 @@ void App::Render()
     }
     else
     {
-        // Placeholder: grey rectangle indicating "no image loaded"
+        const D2D1_SIZE_F rtSize = m_pRT->GetSize();
+        const float cx = rtSize.width  * 0.5f;
+        const float cy = rtSize.height * 0.5f;
+
+        ID2D1SolidColorBrush* pBrush = nullptr;
+        if (SUCCEEDED(m_pRT->CreateSolidColorBrush(
+                D2D1::ColorF(0.35f, 0.35f, 0.35f), &pBrush)))
+        {
+            m_pRT->DrawRectangle(
+                D2D1::RectF(cx - 120.f, cy - 90.f, cx + 120.f, cy + 90.f),
+                pBrush, 2.0f);
+            SafeRelease(pBrush);
+        }
+    }
+
+    const HRESULT hr = m_pRT->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET)
+    {
+        DiscardDeviceResources();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+//=============================================================================
+// RenderVerticalScroll  – Phase 5 仮想化縦スクロール描画
+//=============================================================================
+
+void App::RenderVerticalScroll()
+{
+    if (FAILED(CreateDeviceResources())) return;
+
+    m_pRT->BeginDraw();
+    m_pRT->Clear(D2D1::ColorF(0x1A1A1A));
+
+    if (!m_files.empty() && !m_slots.empty())
+    {
+        const D2D1_SIZE_F rtSize = m_pRT->GetSize();
+        const double viewH = static_cast<double>(rtSize.height);
+
+        // --- find visible image range & compute Y of first visible --------
+        double y = 0.0;
+        int firstVisible = -1;
+        int lastVisible  = -1;
+        double firstVisibleY = 0.0;
+
+        for (int i = 0; i < static_cast<int>(m_slots.size()); ++i)
+        {
+            const float h = GetSlotDisplayHeight(i);
+            const double top    = y;
+            const double bottom = y + h;
+
+            if (bottom > m_scrollY && firstVisible == -1)
+            {
+                firstVisible  = i;
+                firstVisibleY = top;
+            }
+            if (top < m_scrollY + viewH)
+                lastVisible = i;
+            else if (firstVisible >= 0)
+                break;   // past visible area
+
+            y += h + m_gapPx;
+        }
+
+        if (firstVisible < 0) { firstVisible = 0; lastVisible = 0; firstVisibleY = 0.0; }
+        if (lastVisible < firstVisible) lastVisible = firstVisible;
+
+        // --- load visible bitmaps (with small buffer), release far-away ---
+        const int kBuffer = 2;
+        const int loadFirst = std::max(0, firstVisible - kBuffer);
+        const int loadLast  = std::min(static_cast<int>(m_slots.size()) - 1,
+                                       lastVisible + kBuffer);
+
+        for (int i = loadFirst; i <= loadLast; ++i)
+            EnsureBitmapLoaded(i);
+        ReleaseOffscreenBitmaps(loadFirst, loadLast);
+
+        // --- draw visible images -----------------------------------------
+        y = firstVisibleY;
+        for (int i = firstVisible; i <= lastVisible; ++i)
+        {
+            const float h = GetSlotDisplayHeight(i);
+            const float w = GetSlotDisplayWidth(i);
+            const float drawY = static_cast<float>(y - m_scrollY);
+
+            if (m_slots[i].pBitmap)
+            {
+                m_pRT->DrawBitmap(
+                    m_slots[i].pBitmap,
+                    D2D1::RectF(0.0f, drawY, w, drawY + h),
+                    1.0f,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            }
+            else if (m_slots[i].decodeFailed)
+            {
+                ID2D1SolidColorBrush* pBrush = nullptr;
+                if (SUCCEEDED(m_pRT->CreateSolidColorBrush(
+                        D2D1::ColorF(0.4f, 0.15f, 0.15f), &pBrush)))
+                {
+                    m_pRT->FillRectangle(
+                        D2D1::RectF(0.0f, drawY, w, drawY + h), pBrush);
+                    SafeRelease(pBrush);
+                }
+            }
+
+            // Focus highlight (blue border on current image)
+            if (i == m_currentIndex)
+            {
+                ID2D1SolidColorBrush* pBrush = nullptr;
+                if (SUCCEEDED(m_pRT->CreateSolidColorBrush(
+                        D2D1::ColorF(0.3f, 0.6f, 1.0f, 0.8f), &pBrush)))
+                {
+                    m_pRT->DrawRectangle(
+                        D2D1::RectF(0.0f, drawY, w, drawY + h),
+                        pBrush, 3.0f);
+                    SafeRelease(pBrush);
+                }
+            }
+
+            y += h + m_gapPx;
+        }
+    }
+    else
+    {
+        // No images: placeholder
         const D2D1_SIZE_F rtSize = m_pRT->GetSize();
         const float cx = rtSize.width  * 0.5f;
         const float cy = rtSize.height * 0.5f;
@@ -606,11 +762,9 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         {
             const UINT fullW = LOWORD(lParam);
             const UINT fullH = HIWORD(lParam);
-            // Image area excludes the seekbar strip at the bottom
             const UINT imgH  = fullH > static_cast<UINT>(kTrackBarH)
                                ? fullH - static_cast<UINT>(kTrackBarH) : 1u;
             m_pRT->Resize(D2D1::SizeU(fullW, imgH));
-            // Reposition seekbar controls
             if (m_hwndTrackBar)
                 SetWindowPos(m_hwndTrackBar, nullptr,
                     0, static_cast<int>(imgH),
@@ -621,6 +775,9 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                     static_cast<int>(fullW) - kLabelW, static_cast<int>(imgH),
                     kLabelW, kTrackBarH,
                     SWP_NOZORDER | SWP_NOACTIVATE);
+            // Phase 5: clamp scroll position after resize
+            if (m_viewMode == ViewMode::VerticalScroll)
+                ClampScrollY();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
         return 0;
@@ -668,6 +825,12 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             SortFileList();  UpdateSortMenu();  UpdateTitle();  UpdateTrackBar();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
+        case IDM_VIEW_SINGLE:
+            SwitchViewMode(ViewMode::SingleImage);
+            break;
+        case IDM_VIEW_VSCROLL:
+            SwitchViewMode(ViewMode::VerticalScroll);
+            break;
         }
         return 0;
 
@@ -681,44 +844,84 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         }
         return 0;
 
-    // Phase 3 ──────────────────────────────────────────────────────────────
+    // Phase 3+5 ── keyboard & mouse navigation ──────────────────────────
     case WM_KEYDOWN:
         if (!m_files.empty())
         {
-            switch (wParam)
+            if (m_viewMode == ViewMode::SingleImage)
             {
-            case VK_RIGHT:
-            case VK_DOWN:
-                if (m_currentIndex < (int)m_files.size() - 1)
-                    NavigateTo(m_currentIndex + 1);
-                break;
-            case VK_LEFT:
-            case VK_UP:
-                if (m_currentIndex > 0)
-                    NavigateTo(m_currentIndex - 1);
-                break;
-            // PgDn / PgUp: in single-image mode behave like next/prev
-            case VK_NEXT:
-                if (m_currentIndex < (int)m_files.size() - 1)
-                    NavigateTo(m_currentIndex + 1);
-                break;
-            case VK_PRIOR:
-                if (m_currentIndex > 0)
-                    NavigateTo(m_currentIndex - 1);
-                break;
+                switch (wParam)
+                {
+                case VK_RIGHT: case VK_DOWN:
+                    if (m_currentIndex < (int)m_files.size() - 1)
+                        NavigateTo(m_currentIndex + 1);
+                    break;
+                case VK_LEFT: case VK_UP:
+                    if (m_currentIndex > 0)
+                        NavigateTo(m_currentIndex - 1);
+                    break;
+                case VK_NEXT:
+                    if (m_currentIndex < (int)m_files.size() - 1)
+                        NavigateTo(m_currentIndex + 1);
+                    break;
+                case VK_PRIOR:
+                    if (m_currentIndex > 0)
+                        NavigateTo(m_currentIndex - 1);
+                    break;
+                }
+            }
+            else // VerticalScroll
+            {
+                switch (wParam)
+                {
+                case VK_RIGHT: case VK_DOWN:
+                    if (m_currentIndex < (int)m_files.size() - 1)
+                        NavigateTo(m_currentIndex + 1);
+                    break;
+                case VK_LEFT: case VK_UP:
+                    if (m_currentIndex > 0)
+                        NavigateTo(m_currentIndex - 1);
+                    break;
+                case VK_NEXT:
+                {
+                    double halfPage = m_pRT
+                        ? static_cast<double>(m_pRT->GetSize().height) * 0.5 : 200.0;
+                    ScrollBy(halfPage);
+                    break;
+                }
+                case VK_PRIOR:
+                {
+                    double halfPage = m_pRT
+                        ? static_cast<double>(m_pRT->GetSize().height) * 0.5 : 200.0;
+                    ScrollBy(-halfPage);
+                    break;
+                }
+                }
             }
         }
+        // V key: toggle view mode
+        if (wParam == 'V')
+            SwitchViewMode(m_viewMode == ViewMode::SingleImage
+                           ? ViewMode::VerticalScroll : ViewMode::SingleImage);
         return 0;
 
     case WM_MOUSEWHEEL:
         if (!m_files.empty())
         {
-            // Single-image mode: one wheel notch = ±1 image
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            if (delta < 0 && m_currentIndex < (int)m_files.size() - 1)
-                NavigateTo(m_currentIndex + 1);
-            else if (delta > 0 && m_currentIndex > 0)
-                NavigateTo(m_currentIndex - 1);
+            if (m_viewMode == ViewMode::SingleImage)
+            {
+                if (delta < 0 && m_currentIndex < (int)m_files.size() - 1)
+                    NavigateTo(m_currentIndex + 1);
+                else if (delta > 0 && m_currentIndex > 0)
+                    NavigateTo(m_currentIndex - 1);
+            }
+            else
+            {
+                double scrollAmt = -(static_cast<double>(delta) / WHEEL_DELTA)
+                                    * m_wheelScrollPx;
+                ScrollBy(scrollAmt);
+            }
         }
         return 0;
 
@@ -745,6 +948,12 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             {
                 m_files = std::move(incoming);
                 SortFileList();
+
+                // Phase 5: reset slots
+                ClearSlots();
+                if (m_viewMode == ViewMode::VerticalScroll)
+                    m_slots.resize(m_files.size());
+                m_scrollY = 0.0;
 
                 int target = 0;
                 if (!m_pendingStartPath.empty())
@@ -1011,21 +1220,29 @@ void App::NavigateTo(int index)
         m_imagePath.clear();
         SafeRelease(m_pBitmap);
         UpdateTitle();
+        UpdateTrackBar();
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
 
     m_currentIndex = index;
-    const std::wstring& newPath = m_files[index].path;
 
-    // 同じファイルが既にロード済みならビットマップを再利用
-    if (_wcsicmp(newPath.c_str(), m_imagePath.c_str()) != 0)
+    if (m_viewMode == ViewMode::SingleImage)
     {
-        m_imagePath = newPath;
-        SafeRelease(m_pBitmap);
-        m_errorMessage.clear();
-        if (m_pRT)
-            (void)LoadImageBitmap(m_imagePath);
+        const std::wstring& newPath = m_files[index].path;
+        if (_wcsicmp(newPath.c_str(), m_imagePath.c_str()) != 0)
+        {
+            m_imagePath = newPath;
+            SafeRelease(m_pBitmap);
+            m_errorMessage.clear();
+            if (m_pRT)
+                (void)LoadImageBitmap(m_imagePath);
+        }
+    }
+    else
+    {
+        // Scroll so the target image sits at the top of the viewport
+        ScrollToImage(index);
     }
 
     UpdateTitle();
@@ -1041,7 +1258,7 @@ void App::UpdateSortMenu()
 {
     HMENU hBar = GetMenu(m_hwnd);
     if (!hBar) return;
-    HMENU hSort = GetSubMenu(hBar, 1);  // インデックス 1 = ソートメニュー
+    HMENU hSort = GetSubMenu(hBar, 2);  // index 2 = Sort (0=File, 1=View, 2=Sort)
     if (!hSort) return;
 
     const UINT ids[] = {
@@ -1097,4 +1314,257 @@ void App::UpdateTrackBar()
     wchar_t buf[32];
     swprintf_s(buf, L"%d/%d", m_currentIndex + 1, total);
     SetWindowTextW(m_hwndLabel, buf);
+}
+
+//=============================================================================
+//  Phase 5 — 縦スクロール表示 ヘルパーメソッド群
+//=============================================================================
+
+//-----------------------------------------------------------------------------
+// SwitchViewMode  –  1枚表示 ⇌ 縦スクロールの切替
+//-----------------------------------------------------------------------------
+void App::SwitchViewMode(ViewMode mode)
+{
+    if (mode == m_viewMode) return;
+    m_viewMode = mode;
+
+    if (mode == ViewMode::VerticalScroll)
+    {
+        // 1枚表示用ビットマップを解放
+        SafeRelease(m_pBitmap);
+        m_imagePath.clear();
+        m_errorMessage.clear();
+
+        ClearSlots();
+        m_slots.resize(m_files.size());
+        m_scrollY = 0.0;
+
+        if (m_currentIndex >= 0 && m_currentIndex < static_cast<int>(m_slots.size()))
+            ScrollToImage(m_currentIndex);
+    }
+    else // SingleImage
+    {
+        ClearSlots();
+        m_scrollY = 0.0;
+
+        if (m_currentIndex >= 0 && m_currentIndex < static_cast<int>(m_files.size()))
+        {
+            m_imagePath = m_files[m_currentIndex].path;
+            m_errorMessage.clear();
+            if (m_pRT)
+                (void)LoadImageBitmap(m_imagePath);
+        }
+    }
+
+    UpdateViewMenu();
+    UpdateTitle();
+    UpdateTrackBar();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+//-----------------------------------------------------------------------------
+// UpdateViewMenu  –  表示メニューのラジオチェックを現在モードに同期
+//-----------------------------------------------------------------------------
+void App::UpdateViewMenu()
+{
+    HMENU hBar = GetMenu(m_hwnd);
+    if (!hBar) return;
+    HMENU hView = GetSubMenu(hBar, 1);  // index 1 = 表示
+    if (!hView) return;
+
+    CheckMenuRadioItem(hView,
+        IDM_VIEW_SINGLE, IDM_VIEW_VSCROLL,
+        (m_viewMode == ViewMode::SingleImage) ? IDM_VIEW_SINGLE : IDM_VIEW_VSCROLL,
+        MF_BYCOMMAND);
+}
+
+//-----------------------------------------------------------------------------
+// ClearSlots  –  全スロットのビットマップ解放＆配列クリア
+//-----------------------------------------------------------------------------
+void App::ClearSlots()
+{
+    for (auto& s : m_slots)
+        SafeRelease(s.pBitmap);
+    m_slots.clear();
+}
+
+//-----------------------------------------------------------------------------
+// EnsureBitmapLoaded  –  指定スロットのビットマップを必要に応じてデコード
+//-----------------------------------------------------------------------------
+void App::EnsureBitmapLoaded(int index)
+{
+    if (index < 0 || index >= static_cast<int>(m_slots.size())) return;
+    if (m_slots[index].pBitmap || m_slots[index].decodeFailed) return;
+    if (!m_pRT || !m_pWIC) return;
+
+    const std::wstring& path = m_files[index].path;
+    IImageDecoder* pDecoder  = m_decoders.FindDecoder(path);
+    if (!pDecoder)
+    {
+        m_slots[index].decodeFailed = true;
+        m_slots[index].sizeKnown    = true;
+        m_slots[index].imageWidth   = 200;
+        m_slots[index].imageHeight  = 150;
+        return;
+    }
+
+    IWICBitmapSource* pSource = nullptr;
+    HRESULT hr = pDecoder->Decode(path, m_pWIC, m_maxPixels, &pSource);
+    if (FAILED(hr))
+    {
+        SafeRelease(pSource);
+        m_slots[index].decodeFailed = true;
+        m_slots[index].sizeKnown    = true;
+        m_slots[index].imageWidth   = 200;
+        m_slots[index].imageHeight  = 150;
+        return;
+    }
+
+    // デコード成功: 生寸法を記録
+    UINT w = 0, h = 0;
+    pSource->GetSize(&w, &h);
+    if (w > 0 && h > 0)
+    {
+        m_slots[index].imageWidth  = w;
+        m_slots[index].imageHeight = h;
+        m_slots[index].sizeKnown   = true;
+    }
+
+    ID2D1Bitmap* pBmp = nullptr;
+    hr = m_pRT->CreateBitmapFromWicBitmap(pSource, nullptr, &pBmp);
+    SafeRelease(pSource);
+
+    if (FAILED(hr))
+        return;   // デバイス障害の可能性 — decodeFailed は設定しない
+
+    m_slots[index].pBitmap = pBmp;
+}
+
+//-----------------------------------------------------------------------------
+// ReleaseOffscreenBitmaps  –  保持範囲外のビットマップを解放
+//-----------------------------------------------------------------------------
+void App::ReleaseOffscreenBitmaps(int firstKeep, int lastKeep)
+{
+    for (int i = 0; i < static_cast<int>(m_slots.size()); ++i)
+    {
+        if ((i < firstKeep || i > lastKeep) && m_slots[i].pBitmap)
+            SafeRelease(m_slots[i].pBitmap);
+    }
+}
+
+//-----------------------------------------------------------------------------
+// GetSlotDisplayHeight / Width  –  現在のビューポート幅でのレンダリングサイズ
+//-----------------------------------------------------------------------------
+float App::GetSlotDisplayHeight(int index) const
+{
+    if (index < 0 || index >= static_cast<int>(m_slots.size())
+        || !m_slots[index].sizeKnown)
+        return m_defaultSlotH;
+
+    const float viewW = m_pRT ? m_pRT->GetSize().width
+                               : static_cast<float>(kDefaultW);
+    const float imgW  = static_cast<float>(m_slots[index].imageWidth);
+    const float imgH  = static_cast<float>(m_slots[index].imageHeight);
+    if (imgW <= 0.0f || imgH <= 0.0f) return m_defaultSlotH;
+
+    const float scale = (imgW > viewW) ? (viewW / imgW) : 1.0f;
+    return imgH * scale;
+}
+
+float App::GetSlotDisplayWidth(int index) const
+{
+    if (index < 0 || index >= static_cast<int>(m_slots.size())
+        || !m_slots[index].sizeKnown)
+    {
+        return m_pRT ? m_pRT->GetSize().width
+                     : static_cast<float>(kDefaultW);
+    }
+
+    const float viewW = m_pRT ? m_pRT->GetSize().width
+                               : static_cast<float>(kDefaultW);
+    const float imgW  = static_cast<float>(m_slots[index].imageWidth);
+    if (imgW <= 0.0f) return viewW;
+
+    const float scale = (imgW > viewW) ? (viewW / imgW) : 1.0f;
+    return imgW * scale;
+}
+
+//-----------------------------------------------------------------------------
+// GetImageY  –  画像 index の仮想 Y 座標（先頭からの累積）
+//-----------------------------------------------------------------------------
+double App::GetImageY(int index) const
+{
+    double y = 0.0;
+    const int n = std::min(index, static_cast<int>(m_slots.size()));
+    for (int i = 0; i < n; ++i)
+        y += GetSlotDisplayHeight(i) + m_gapPx;
+    return y;
+}
+
+//-----------------------------------------------------------------------------
+// GetTotalVirtualHeight  –  全画像の仮想合計高さ
+//-----------------------------------------------------------------------------
+double App::GetTotalVirtualHeight() const
+{
+    if (m_slots.empty()) return 0.0;
+    double total = 0.0;
+    for (int i = 0; i < static_cast<int>(m_slots.size()); ++i)
+    {
+        total += GetSlotDisplayHeight(i);
+        if (i < static_cast<int>(m_slots.size()) - 1)
+            total += m_gapPx;
+    }
+    return total;
+}
+
+//-----------------------------------------------------------------------------
+// ClampScrollY  –  スクロール位置を有効範囲にクランプ
+//-----------------------------------------------------------------------------
+void App::ClampScrollY()
+{
+    const double viewH = m_pRT
+        ? static_cast<double>(m_pRT->GetSize().height) : 100.0;
+    const double totalH   = GetTotalVirtualHeight();
+    const double maxScroll = std::max(0.0, totalH - viewH);
+    m_scrollY = std::max(0.0, std::min(m_scrollY, maxScroll));
+}
+
+//-----------------------------------------------------------------------------
+// ScrollBy  –  指定ピクセル分スクロールし、フォーカス画像を更新
+//-----------------------------------------------------------------------------
+void App::ScrollBy(double dy)
+{
+    m_scrollY += dy;
+    ClampScrollY();
+    m_currentIndex = FindFocusImage();
+    UpdateTitle();
+    UpdateTrackBar();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+//-----------------------------------------------------------------------------
+// ScrollToImage  –  指定画像をビューポート先頭に配置
+//-----------------------------------------------------------------------------
+void App::ScrollToImage(int index)
+{
+    if (index < 0 || index >= static_cast<int>(m_slots.size())) return;
+    m_scrollY = GetImageY(index);
+    ClampScrollY();
+}
+
+//-----------------------------------------------------------------------------
+// FindFocusImage  –  ビューポート先頭に最初に見える画像のインデックス
+//-----------------------------------------------------------------------------
+int App::FindFocusImage() const
+{
+    if (m_slots.empty()) return -1;
+    double y = 0.0;
+    for (int i = 0; i < static_cast<int>(m_slots.size()); ++i)
+    {
+        const float h = GetSlotDisplayHeight(i);
+        if (y + h > m_scrollY)
+            return i;
+        y += h + m_gapPx;
+    }
+    return static_cast<int>(m_slots.size()) - 1;
 }

@@ -232,7 +232,7 @@ bool App::CreateMainWindow()
         0,
         kClassName,
         kWindowTitle,
-        WS_OVERLAPPEDWINDOW,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         x, y, cx, cy,
         nullptr, hMenuBar,
         m_hInst,

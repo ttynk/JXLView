@@ -1,6 +1,8 @@
 #pragma once
 #include "pch.h"
 #include "ImageDecoder.h"
+#include "ImageCache.h"
+#include "PrefetchManager.h"
 
 //=============================================================================
 // File list entry (Phase 2)
@@ -117,6 +119,13 @@ private:
     std::vector<ImageSlot>  m_slots;
 
     //------------------------------------------------------------------------
+    // Phase 6: LRU cache & prefetch
+    //------------------------------------------------------------------------
+    ImageCache       m_cache;
+    PrefetchManager  m_prefetch;
+    int              m_prefetchCount   = 5;
+
+    //------------------------------------------------------------------------
     // Background indexer (Phase 2)
     //------------------------------------------------------------------------
     std::thread             m_indexThread;
@@ -174,6 +183,11 @@ private:
     void    ClampScrollY();
     void    UpdateViewMenu();
     void    UpdateSortMenu();
+
+    //------------------------------------------------------------------------
+    // Phase 6: cache / prefetch helpers
+    //------------------------------------------------------------------------
+    void TriggerPrefetch();
 
     //------------------------------------------------------------------------
     // Rendering / UI helpers

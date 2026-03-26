@@ -155,6 +155,8 @@
     <ClInclude Include="pch.h" />
     <ClInclude Include="App.h" />
     <ClInclude Include="ImageDecoder.h" />
+    <ClInclude Include="ImageCache.h" />
+    <ClInclude Include="PrefetchManager.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="pch.cpp">
@@ -163,6 +165,8 @@
     </ClCompile>
     <ClCompile Include="App.cpp" />
     <ClCompile Include="ImageDecoder.cpp" />
+    <ClCompile Include="ImageCache.cpp" />
+    <ClCompile Include="PrefetchManager.cpp" />
     <ClCompile Include="main.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

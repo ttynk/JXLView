@@ -23,7 +23,10 @@ namespace
         { L".jpg", L".jpeg", L".png", L".bmp", L".gif", L".webp", L".jxl" };
 
     // Custom WM_APP message: background indexing finished -------------------
-    constexpr UINT WM_APP_INDEX_DONE = WM_APP + 1;
+    constexpr UINT WM_APP_INDEX_DONE    = WM_APP + 1;
+
+    // Custom WM_APP message: prefetch decode completed (Phase 6) ------------
+    constexpr UINT WM_APP_PREFETCH_DONE = WM_APP + 2;
 
     // Phase 3: seekbar layout constants ------------------------------------
     constexpr int  kTrackBarH   = 30;    // height of the seekbar strip (px)
@@ -40,8 +43,10 @@ App::App() = default;
 
 App::~App()
 {
-    StopIndexer();   // cancel background thread before releasing resources
-    ClearSlots();    // Phase 5: release slot bitmaps
+    m_prefetch.Stop();   // stop background decode threads first
+    StopIndexer();       // cancel background thread before releasing resources
+    ClearSlots();        // Phase 5: release slot bitmaps
+    m_cache.Clear();     // Phase 6: release cached D2D bitmaps
     DiscardDeviceResources();
     SafeRelease(m_pTextFormat);
     SafeRelease(m_pDWrite);
@@ -130,6 +135,27 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     //-- Device-dependent resources (render target) -------------------------
     hr = CreateDeviceResources();
     if (FAILED(hr)) return false;
+
+    //-- Phase 6: prefetch / cache config -----------------------------------
+    {
+        m_prefetchCount = GetPrivateProfileIntW(
+            L"Prefetch", L"PrefetchCount", 5, m_configPath.c_str());
+        if (m_prefetchCount < 0) m_prefetchCount = 5;
+
+        int threadCount = GetPrivateProfileIntW(
+            L"Prefetch", L"ThreadCount", 0, m_configPath.c_str());
+        if (threadCount <= 0)
+            threadCount = std::max(1,
+                static_cast<int>(std::thread::hardware_concurrency()) / 2);
+
+        int cacheMB = GetPrivateProfileIntW(
+            L"Prefetch", L"CacheLimitMB", 512, m_configPath.c_str());
+        if (cacheMB < 1) cacheMB = 512;
+        m_cache.SetMaxBytes(static_cast<size_t>(cacheMB) * 1024 * 1024);
+
+        m_prefetch.Start(threadCount, m_hwnd, WM_APP_PREFETCH_DONE,
+                         &m_decoders, m_maxPixels);
+    }
 
     //-- Accelerator table (Ctrl+O = Open Folder) ---------------------------
     {
@@ -359,6 +385,7 @@ HRESULT App::CreateDeviceResources()
 void App::DiscardDeviceResources()
 {
     SafeRelease(m_pBitmap);
+    m_cache.Clear();   // Phase 6: D2D bitmaps are device-dependent
     // Phase 5: release device-dependent slot bitmaps (keep size info)
     for (auto& s : m_slots)
     {
@@ -378,6 +405,11 @@ HRESULT App::LoadImageBitmap(const std::wstring& path)
 
     SafeRelease(m_pBitmap);
     m_errorMessage.clear();
+
+    // Phase 6: キャッシュヒットチェック
+    m_pBitmap = m_cache.Get(path);
+    if (m_pBitmap)
+        return S_OK;
 
     // Phase 4: デコーダファクトリ経由でデコード
     IImageDecoder* pDecoder = m_decoders.FindDecoder(path);
@@ -406,6 +438,10 @@ HRESULT App::LoadImageBitmap(const std::wstring& path)
 
     if (FAILED(hr))
         m_errorMessage = L"ビットマップの生成に失敗しました";
+
+    // Phase 6: キャッシュに格納
+    if (m_pBitmap)
+        m_cache.Put(path, m_pBitmap);
 
     return hr;
 }
@@ -808,21 +844,25 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         case IDM_SORT_NAME_ASC:
             m_sortMode = SortMode::NameAsc;
             SortFileList();  UpdateSortMenu();  UpdateTitle();  UpdateTrackBar();
+            TriggerPrefetch();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
         case IDM_SORT_NAME_DESC:
             m_sortMode = SortMode::NameDesc;
             SortFileList();  UpdateSortMenu();  UpdateTitle();  UpdateTrackBar();
+            TriggerPrefetch();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
         case IDM_SORT_DATE_ASC:
             m_sortMode = SortMode::DateAsc;
             SortFileList();  UpdateSortMenu();  UpdateTitle();  UpdateTrackBar();
+            TriggerPrefetch();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
         case IDM_SORT_DATE_DESC:
             m_sortMode = SortMode::DateDesc;
             SortFileList();  UpdateSortMenu();  UpdateTitle();  UpdateTrackBar();
+            TriggerPrefetch();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
         case IDM_VIEW_SINGLE:
@@ -949,6 +989,9 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                 m_files = std::move(incoming);
                 SortFileList();
 
+                // Phase 6: clear cache for new folder
+                m_cache.Clear();
+
                 // Phase 5: reset slots
                 ClearSlots();
                 if (m_viewMode == ViewMode::VerticalScroll)
@@ -971,6 +1014,35 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                 }
                 NavigateTo(m_files.empty() ? -1 : target);
             }
+        }
+        return 0;
+
+    // Phase 6: プリフェッチ完了通知 ─────────────────────────────────────
+    case WM_APP_PREFETCH_DONE:
+        {
+            DecodeResult result;
+            while (m_prefetch.PopResult(result))
+            {
+                if (!result.success)  continue;
+                if (m_cache.Contains(result.path)) continue;
+                if (!m_pRT) continue;
+
+                // 生ピクセルから D2D ビットマップを生成
+                D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                      D2D1_ALPHA_MODE_PREMULTIPLIED));
+                ID2D1Bitmap* pBmp = nullptr;
+                HRESULT hr = m_pRT->CreateBitmap(
+                    D2D1::SizeU(result.width, result.height),
+                    result.pixels.data(), result.stride,
+                    props, &pBmp);
+                if (SUCCEEDED(hr))
+                {
+                    m_cache.Put(result.path, pBmp);
+                    SafeRelease(pBmp);   // cache holds its own ref
+                }
+            }
+            InvalidateRect(m_hwnd, nullptr, FALSE);
         }
         return 0;
 
@@ -1247,6 +1319,7 @@ void App::NavigateTo(int index)
 
     UpdateTitle();
     UpdateTrackBar();
+    TriggerPrefetch();   // Phase 6
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -1359,6 +1432,7 @@ void App::SwitchViewMode(ViewMode mode)
     UpdateViewMenu();
     UpdateTitle();
     UpdateTrackBar();
+    TriggerPrefetch();   // Phase 6
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -1398,7 +1472,20 @@ void App::EnsureBitmapLoaded(int index)
     if (!m_pRT || !m_pWIC) return;
 
     const std::wstring& path = m_files[index].path;
-    IImageDecoder* pDecoder  = m_decoders.FindDecoder(path);
+
+    // Phase 6: キャッシュヒットチェック
+    ID2D1Bitmap* cached = m_cache.Get(path);
+    if (cached)
+    {
+        m_slots[index].pBitmap = cached;   // AddRef 済み
+        const D2D1_SIZE_U px = cached->GetPixelSize();
+        m_slots[index].imageWidth  = px.width;
+        m_slots[index].imageHeight = px.height;
+        m_slots[index].sizeKnown   = true;
+        return;
+    }
+
+    IImageDecoder* pDecoder = m_decoders.FindDecoder(path);
     if (!pDecoder)
     {
         m_slots[index].decodeFailed = true;
@@ -1438,6 +1525,9 @@ void App::EnsureBitmapLoaded(int index)
         return;   // デバイス障害の可能性 — decodeFailed は設定しない
 
     m_slots[index].pBitmap = pBmp;
+
+    // Phase 6: キャッシュに格納
+    m_cache.Put(path, pBmp);
 }
 
 //-----------------------------------------------------------------------------
@@ -1539,6 +1629,7 @@ void App::ScrollBy(double dy)
     m_currentIndex = FindFocusImage();
     UpdateTitle();
     UpdateTrackBar();
+    TriggerPrefetch();   // Phase 6
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -1567,4 +1658,31 @@ int App::FindFocusImage() const
         y += h + m_gapPx;
     }
     return static_cast<int>(m_slots.size()) - 1;
+}
+
+//=============================================================================
+// TriggerPrefetch  –  現在位置から前後 N 枚のプリフェッチをキューに投入 (Phase 6)
+//=============================================================================
+
+void App::TriggerPrefetch()
+{
+    if (m_files.empty() || m_currentIndex < 0)
+        return;
+
+    const int total = static_cast<int>(m_files.size());
+    std::vector<std::wstring> paths;
+    paths.reserve(static_cast<size_t>(m_prefetchCount) * 2);
+
+    // 前方 (forward) を優先しつつ前後交互にキューイング
+    for (int d = 1; d <= m_prefetchCount; ++d)
+    {
+        const int fwd = m_currentIndex + d;
+        const int bwd = m_currentIndex - d;
+        if (fwd < total && !m_cache.Contains(m_files[fwd].path))
+            paths.push_back(m_files[fwd].path);
+        if (bwd >= 0 && !m_cache.Contains(m_files[bwd].path))
+            paths.push_back(m_files[bwd].path);
+    }
+
+    m_prefetch.UpdatePrefetch(paths);
 }

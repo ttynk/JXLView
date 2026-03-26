@@ -1,5 +1,6 @@
 #pragma once
 #include "pch.h"
+#include "ImageDecoder.h"
 
 //=============================================================================
 // File list entry (Phase 2)
@@ -48,7 +49,13 @@ private:
     //------------------------------------------------------------------------
     // Direct2D  (device-independent)
     //------------------------------------------------------------------------
-    ID2D1Factory*          m_pFactory = nullptr;
+    ID2D1Factory*          m_pFactory  = nullptr;
+
+    //------------------------------------------------------------------------
+    // DirectWrite  (device-independent, for error message rendering)
+    //------------------------------------------------------------------------
+    IDWriteFactory*        m_pDWrite      = nullptr;
+    IDWriteTextFormat*     m_pTextFormat  = nullptr;
 
     //------------------------------------------------------------------------
     // Direct2D  (device-dependent, recreated on device loss)
@@ -64,8 +71,15 @@ private:
     //------------------------------------------------------------------------
     // State
     //------------------------------------------------------------------------
-    std::wstring m_imagePath;   // currently displayed image path
-    std::wstring m_configPath;  // absolute path to config.ini
+    std::wstring m_imagePath;      // currently displayed image path
+    std::wstring m_configPath;     // absolute path to config.ini
+    std::wstring m_errorMessage;   // set when decode fails; cleared on next load
+
+    //------------------------------------------------------------------------
+    // Phase 4: decoder factory & pixel limit
+    //------------------------------------------------------------------------
+    DecoderFactory m_decoders;
+    UINT64         m_maxPixels = 150'000'000;
 
     //------------------------------------------------------------------------
     // File list (Phase 2)
@@ -90,6 +104,7 @@ private:
     bool    CreateMainWindow();
     HRESULT InitD2D();
     HRESULT InitWIC();
+    void    InitDecoders();
 
     //------------------------------------------------------------------------
     // Device-dependent resource management

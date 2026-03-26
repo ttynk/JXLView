@@ -40,6 +40,8 @@ App::~App()
 {
     StopIndexer();   // cancel background thread before releasing resources
     DiscardDeviceResources();
+    SafeRelease(m_pTextFormat);
+    SafeRelease(m_pDWrite);
     SafeRelease(m_pFactory);
     SafeRelease(m_pWIC);
     if (m_hAccel)
@@ -65,6 +67,13 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     PathAppendW(exe, L"config.ini");
     m_configPath = exe;
 
+    //-- MaxPixels from config.ini [ImageLimit] ------------------------------
+    {
+        const int raw = GetPrivateProfileIntW(
+            L"ImageLimit", L"MaxPixels", 150000000, m_configPath.c_str());
+        m_maxPixels = (raw > 0) ? static_cast<UINT64>(raw) : 150'000'000ULL;
+    }
+
     //-- COM ----------------------------------------------------------------
     HRESULT hr = CoInitializeEx(nullptr,
         COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -85,6 +94,9 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     //-- WIC factory --------------------------------------------------------
     hr = InitWIC();
     if (FAILED(hr)) return false;
+
+    //-- Decoder factory (Phase 4) ------------------------------------------
+    InitDecoders();
 
     //-- Parse command-line: a single image or folder path ------------------
     std::wstring cmdPath;
@@ -245,7 +257,30 @@ bool App::CreateMainWindow()
 
 HRESULT App::InitD2D()
 {
-    return D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &m_pFactory);
+    HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &m_pFactory);
+    if (FAILED(hr)) return hr;
+
+    hr = DWriteCreateFactory(
+        DWRITE_FACTORY_TYPE_SHARED,
+        __uuidof(IDWriteFactory),
+        reinterpret_cast<IUnknown**>(&m_pDWrite));
+    if (FAILED(hr)) return hr;
+
+    // エラーメッセージ表示用テキストフォーマット
+    hr = m_pDWrite->CreateTextFormat(
+        L"Segoe UI", nullptr,
+        DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        20.0f,
+        L"ja-JP",
+        &m_pTextFormat);
+    if (SUCCEEDED(hr))
+    {
+        m_pTextFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_pTextFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    return hr;
 }
 
 //=============================================================================
@@ -259,6 +294,17 @@ HRESULT App::InitWIC()
         nullptr,
         CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&m_pWIC));
+}
+
+//=============================================================================
+// InitDecoders  –  デコーダを優先順に登録 (Phase 4)
+//=============================================================================
+void App::InitDecoders()
+{
+    // 専用デコーダを先に登録することで WicImageDecoder より優先させる
+    m_decoders.Register(std::make_unique<WebpImageDecoder>());
+    m_decoders.Register(std::make_unique<JxlImageDecoder>());
+    m_decoders.Register(std::make_unique<WicImageDecoder>());
 }
 
 //=============================================================================
@@ -304,42 +350,36 @@ HRESULT App::LoadImageBitmap(const std::wstring& path)
     if (!m_pRT) return E_FAIL;
 
     SafeRelease(m_pBitmap);
+    m_errorMessage.clear();
 
-    IWICBitmapDecoder*     pDecoder   = nullptr;
-    IWICBitmapFrameDecode* pFrame     = nullptr;
-    IWICFormatConverter*   pConverter = nullptr;
+    // Phase 4: デコーダファクトリ経由でデコード
+    IImageDecoder* pDecoder = m_decoders.FindDecoder(path);
+    if (!pDecoder)
+    {
+        m_errorMessage = L"未対応のファイル形式です";
+        return E_NOTIMPL;
+    }
 
-    // 1. Open the file
-    HRESULT hr = m_pWIC->CreateDecoderFromFilename(
-        path.c_str(),
-        nullptr,
-        GENERIC_READ,
-        WICDecodeMetadataCacheOnLoad,
-        &pDecoder);
+    IWICBitmapSource* pSource = nullptr;
+    HRESULT hr = pDecoder->Decode(path, m_pWIC, m_maxPixels, &pSource);
 
-    // 2. Get the first frame
-    if (SUCCEEDED(hr))
-        hr = pDecoder->GetFrame(0, &pFrame);
+    if (hr == E_IMAGE_TOO_LARGE)
+    {
+        m_errorMessage = L"画像サイズが上限 (MaxPixels) を超えています";
+        return hr;
+    }
+    if (FAILED(hr))
+    {
+        m_errorMessage = L"画像を読み込めませんでした";
+        return hr;
+    }
 
-    // 3. Convert to 32bpp pre-multiplied BGRA (required by Direct2D)
-    if (SUCCEEDED(hr))
-        hr = m_pWIC->CreateFormatConverter(&pConverter);
+    hr = m_pRT->CreateBitmapFromWicBitmap(pSource, nullptr, &m_pBitmap);
+    SafeRelease(pSource);
 
-    if (SUCCEEDED(hr))
-        hr = pConverter->Initialize(
-            pFrame,
-            GUID_WICPixelFormat32bppPBGRA,
-            WICBitmapDitherTypeNone,
-            nullptr, 0.0f,
-            WICBitmapPaletteTypeMedianCut);
+    if (FAILED(hr))
+        m_errorMessage = L"ビットマップの生成に失敗しました";
 
-    // 4. Create the D2D bitmap from the WIC source
-    if (SUCCEEDED(hr))
-        hr = m_pRT->CreateBitmapFromWicBitmap(pConverter, nullptr, &m_pBitmap);
-
-    SafeRelease(pConverter);
-    SafeRelease(pFrame);
-    SafeRelease(pDecoder);
     return hr;
 }
 
@@ -382,6 +422,23 @@ void App::Render()
             D2D1::RectF(x, y, x + drawW, y + drawH),
             1.0f,
             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+    else if (!m_errorMessage.empty() && m_pDWrite && m_pTextFormat)
+    {
+        // エラーメッセージをウィンドウ中央に描画
+        const D2D1_SIZE_F rtSize = m_pRT->GetSize();
+        ID2D1SolidColorBrush* pBrush = nullptr;
+        if (SUCCEEDED(m_pRT->CreateSolidColorBrush(
+                D2D1::ColorF(0.90f, 0.35f, 0.35f), &pBrush)))
+        {
+            m_pRT->DrawTextW(
+                m_errorMessage.c_str(),
+                static_cast<UINT32>(m_errorMessage.size()),
+                m_pTextFormat,
+                D2D1::RectF(20.0f, 20.0f, rtSize.width - 20.0f, rtSize.height - 20.0f),
+                pBrush);
+            SafeRelease(pBrush);
+        }
     }
     else
     {
@@ -966,6 +1023,7 @@ void App::NavigateTo(int index)
     {
         m_imagePath = newPath;
         SafeRelease(m_pBitmap);
+        m_errorMessage.clear();
         if (m_pRT)
             (void)LoadImageBitmap(m_imagePath);
     }

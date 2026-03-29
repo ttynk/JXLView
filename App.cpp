@@ -34,6 +34,10 @@ namespace
     // Custom WM_APP message: prefetch decode completed (Phase 6) ------------
     constexpr UINT WM_APP_PREFETCH_DONE = WM_APP + 2;
 
+    // Phase 7: Move / Copy command IDs (10 slots each) --------------------
+    constexpr UINT IDM_MOVE_BASE = 1101;   // IDM_MOVE_BASE+0 .. IDM_MOVE_BASE+9
+    constexpr UINT IDM_COPY_BASE = 1111;   // IDM_COPY_BASE+0 .. IDM_COPY_BASE+9
+
     // Phase 3: seekbar layout constants ------------------------------------
     constexpr int  kTrackBarH   = 30;    // height of the seekbar strip (px)
     constexpr int  kLabelW      = 90;    // width of the "N/Total" label (px)
@@ -291,6 +295,9 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     m_wheelScrollPx = GetPrivateProfileIntW(
         L"Navigation", L"WheelScrollPx", 200, m_configPath.c_str());
     if (m_wheelScrollPx < 1) m_wheelScrollPx = 200;
+
+    //-- Phase 7: Move / Copy destination paths ------------------------------
+    LoadFileOperationPaths();
 
     //-- Scale modes from config.ini [View] ----------------------------------
     {
@@ -1146,6 +1153,16 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             UpdateViewMenu();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
+        default:
+        {
+            // Phase 7: range-based move / copy command IDs
+            const UINT cmd = LOWORD(wParam);
+            if (cmd >= IDM_MOVE_BASE && cmd < IDM_MOVE_BASE + 10)
+                MoveCurrentImage(static_cast<int>(cmd - IDM_MOVE_BASE));
+            else if (cmd >= IDM_COPY_BASE && cmd < IDM_COPY_BASE + 10)
+                CopyCurrentImage(static_cast<int>(cmd - IDM_COPY_BASE));
+            break;
+        }
         }
         return 0;
 
@@ -1156,6 +1173,23 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             if (DragQueryFileW(hDrop, 0, buf, MAX_PATH) > 0)
                 OpenPath(buf);
             DragFinish(hDrop);
+        }
+        return 0;
+
+    // Phase 7: 右クリックコンテキストメニュー ─────────────────────────────
+    case WM_CONTEXTMENU:
+        {
+            int cx = GET_X_LPARAM(lParam);
+            int cy = GET_Y_LPARAM(lParam);
+            // キーボードコンテキストキー時: ウィンドウ中央に表示
+            if (cx == -1 && cy == -1)
+            {
+                RECT rc = {};
+                GetWindowRect(m_hwnd, &rc);
+                cx = (rc.left + rc.right)  / 2;
+                cy = (rc.top  + rc.bottom) / 2;
+            }
+            ShowContextMenu(cx, cy);
         }
         return 0;
 
@@ -1218,6 +1252,16 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         if (wParam == 'V')
             SwitchViewMode(m_viewMode == ViewMode::SingleImage
                            ? ViewMode::VerticalScroll : ViewMode::SingleImage);
+        // Phase 7: digit keys – Shift+1~0 = move, Ctrl+1~0 = copy
+        if ((wParam >= '1' && wParam <= '9') || wParam == '0')
+        {
+            const int slot = (wParam == '0')
+                             ? 9 : static_cast<int>(wParam - '1');
+            if (GetKeyState(VK_SHIFT) & 0x8000)
+                MoveCurrentImage(slot);
+            else if (GetKeyState(VK_CONTROL) & 0x8000)
+                CopyCurrentImage(slot);
+        }
         return 0;
 
     case WM_MOUSEWHEEL:
@@ -1286,7 +1330,7 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
         // TODO: ここでシングルクリック処理を実装する（Phase 以降）
-        break;
+        return DefWindowProcW(m_hwnd, msg, wParam, lParam);
 
     case WM_CAPTURECHANGED:
         m_dragPending = false;
@@ -2102,4 +2146,211 @@ void App::StartDragDrop()
         // シークバーからの横スクロール通知
         while (PeekMessageW(&tmp, m_hwnd, WM_HSCROLL, WM_VSCROLL, PM_REMOVE)) {}
     }
+}
+
+//=============================================================================
+// LoadFileOperationPaths  –  config.ini [Move] / [Copy] を読み込む (Phase 7)
+//=============================================================================
+
+void App::LoadFileOperationPaths()
+{
+    wchar_t buf[MAX_PATH] = {};
+    for (int i = 0; i < 10; ++i)
+    {
+        wchar_t key[16];
+        swprintf_s(key, _countof(key), L"Path%d", i + 1);
+
+        GetPrivateProfileStringW(L"Move", key, L"",
+            buf, MAX_PATH, m_configPath.c_str());
+        m_movePaths[i] = buf;
+
+        GetPrivateProfileStringW(L"Copy", key, L"",
+            buf, MAX_PATH, m_configPath.c_str());
+        m_copyPaths[i] = buf;
+    }
+}
+
+//=============================================================================
+// MoveCurrentImage  –  現在画像を指定スロットのフォルダへ移動 (Phase 7)
+//=============================================================================
+
+void App::MoveCurrentImage(int slot)
+{
+    if (slot < 0 || slot >= 10) return;
+    if (m_movePaths[slot].empty()) return;
+    if (m_currentIndex < 0 || m_currentIndex >= static_cast<int>(m_files.size()))
+        return;
+
+    const std::wstring srcPath = m_files[m_currentIndex].path;
+    const std::wstring& destDir = m_movePaths[slot];
+
+    // 宛先ディレクトリを作成（既存の場合は無視）
+    SHCreateDirectoryExW(nullptr, destDir.c_str(), nullptr);
+
+    // 宛先ファイルパスを組み立て
+    const wchar_t* fileName = PathFindFileNameW(srcPath.c_str());
+    std::wstring destPath = destDir;
+    if (!destPath.empty() && destPath.back() != L'\\')
+        destPath += L'\\';
+    destPath += fileName;
+
+    // 同名ファイルが存在する場合はスキップ（UIなし）
+    if (GetFileAttributesW(destPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+        return;
+
+    // D2D ビットマップをキャッシュから解放（ファイルハンドルの競合を防ぐ）
+    m_cache.Remove(srcPath);
+
+    // 縦スクロールモードのスロットビットマップも解放
+    if (m_viewMode == ViewMode::VerticalScroll &&
+        m_currentIndex < static_cast<int>(m_slots.size()))
+    {
+        SafeRelease(m_slots[m_currentIndex].pBitmap);
+    }
+
+    // 1枚表示モードで現在表示中のビットマップを解放
+    if (m_viewMode == ViewMode::SingleImage)
+    {
+        SafeRelease(m_pBitmap);
+        m_imagePath.clear();
+    }
+
+    // ファイルを移動
+    if (!MoveFileExW(srcPath.c_str(), destPath.c_str(), MOVEFILE_WRITE_THROUGH))
+        return;  // 移動失敗 – リストは変更しない
+
+    // ファイルリストとスロットからエントリを削除
+    m_files.erase(m_files.begin() + m_currentIndex);
+    if (m_viewMode == ViewMode::VerticalScroll &&
+        m_currentIndex < static_cast<int>(m_slots.size()))
+    {
+        m_slots.erase(m_slots.begin() + m_currentIndex);
+    }
+
+    if (m_files.empty())
+    {
+        m_currentIndex = -1;
+        m_imagePath.clear();
+        m_errorMessage.clear();
+        UpdateTitle();
+        UpdateTrackBar();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+    else
+    {
+        // 同インデックスに次の画像が滑り上がるか、末尾なら最後の画像
+        const int newIndex = std::min(m_currentIndex,
+            static_cast<int>(m_files.size()) - 1);
+        m_currentIndex = -1;   // NavigateTo に強制再読み込みさせる
+        NavigateTo(newIndex);
+    }
+}
+
+//=============================================================================
+// CopyCurrentImage  –  現在画像を指定スロットのフォルダへコピー (Phase 7)
+//=============================================================================
+
+void App::CopyCurrentImage(int slot)
+{
+    if (slot < 0 || slot >= 10) return;
+    if (m_copyPaths[slot].empty()) return;
+    if (m_currentIndex < 0 || m_currentIndex >= static_cast<int>(m_files.size()))
+        return;
+
+    const std::wstring& srcPath = m_files[m_currentIndex].path;
+    const std::wstring& destDir = m_copyPaths[slot];
+
+    // 宛先ディレクトリを作成（既存の場合は無視）
+    SHCreateDirectoryExW(nullptr, destDir.c_str(), nullptr);
+
+    // 宛先ファイルパスを組み立て
+    const wchar_t* fileName = PathFindFileNameW(srcPath.c_str());
+    std::wstring destPath = destDir;
+    if (!destPath.empty() && destPath.back() != L'\\')
+        destPath += L'\\';
+    destPath += fileName;
+
+    // 同名ファイルが存在する場合はスキップ（UIなし）
+    if (GetFileAttributesW(destPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+        return;
+
+    // ファイルをコピー（TRUE = 既存ファイルがあれば失敗、上で既に確認済み）
+    CopyFileW(srcPath.c_str(), destPath.c_str(), TRUE);
+    // コピーはリストを変更しない – 現在表示に影響なし
+}
+
+//=============================================================================
+// ShowContextMenu  –  右クリックコンテキストメニューを表示 (Phase 7)
+//=============================================================================
+
+void App::ShowContextMenu(int x, int y)
+{
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+
+    // 移動先サブメニュー
+    HMENU hMove = CreatePopupMenu();
+    if (hMove)
+    {
+        bool hasMove = false;
+        for (int i = 0; i < 10; ++i)
+        {
+            if (!m_movePaths[i].empty())
+            {
+                const int keyNum = (i == 9) ? 0 : (i + 1);
+                wchar_t label[MAX_PATH + 32];
+                swprintf_s(label, _countof(label),
+                    L"&%d  %s\tShift+%d", keyNum,
+                    m_movePaths[i].c_str(), keyNum);
+                AppendMenuW(hMove, MF_STRING,
+                    static_cast<UINT_PTR>(IDM_MOVE_BASE + i), label);
+                hasMove = true;
+            }
+        }
+        if (!hasMove)
+            AppendMenuW(hMove, MF_STRING | MF_GRAYED, 0,
+                L"\uff08config.ini \u306b\u8a2d\u5b9a\u306a\u3057\uff09");
+
+        AppendMenuW(hMenu, MF_POPUP,
+            reinterpret_cast<UINT_PTR>(hMove),
+            L"\u79fb\u52d5\u5148(&M)");
+    }
+
+    // コピー先サブメニュー
+    HMENU hCopy = CreatePopupMenu();
+    if (hCopy)
+    {
+        bool hasCopy = false;
+        for (int i = 0; i < 10; ++i)
+        {
+            if (!m_copyPaths[i].empty())
+            {
+                const int keyNum = (i == 9) ? 0 : (i + 1);
+                wchar_t label[MAX_PATH + 32];
+                swprintf_s(label, _countof(label),
+                    L"&%d  %s\tCtrl+%d", keyNum,
+                    m_copyPaths[i].c_str(), keyNum);
+                AppendMenuW(hCopy, MF_STRING,
+                    static_cast<UINT_PTR>(IDM_COPY_BASE + i), label);
+                hasCopy = true;
+            }
+        }
+        if (!hasCopy)
+            AppendMenuW(hCopy, MF_STRING | MF_GRAYED, 0,
+                L"\uff08config.ini \u306b\u8a2d\u5b9a\u306a\u3057\uff09");
+
+        AppendMenuW(hMenu, MF_POPUP,
+            reinterpret_cast<UINT_PTR>(hCopy),
+            L"\u30b3\u30d4\u30fc\u5148(&C)");
+    }
+
+    // 画像が未ロードのときはサブメニュー全体をグレーアウト
+    if (m_currentIndex < 0 || m_files.empty())
+    {
+        EnableMenuItem(hMenu, 0, MF_BYPOSITION | MF_GRAYED);
+        EnableMenuItem(hMenu, 1, MF_BYPOSITION | MF_GRAYED);
+    }
+
+    TrackPopupMenu(hMenu, TPM_RIGHTBUTTON, x, y, 0, m_hwnd, nullptr);
+    DestroyMenu(hMenu);   // 子メニュー (hMove, hCopy) も再帰的に破棄
 }

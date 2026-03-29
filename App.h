@@ -142,6 +142,12 @@ private:
     int              m_prefetchCount   = 5;
 
     //------------------------------------------------------------------------
+    // Phase 7: ファイル操作 宛先パス
+    //------------------------------------------------------------------------
+    std::wstring  m_movePaths[10];   // [Move] Path1..Path10
+    std::wstring  m_copyPaths[10];   // [Copy] Path1..Path10
+
+    //------------------------------------------------------------------------
     // Drag-out state (Phase 7.5)
     //------------------------------------------------------------------------
     POINT m_dragStart   = {};
@@ -208,6 +214,12 @@ private:
     // Phase 7.5: OLE drag-out
     void    StartDragDrop();
     void    UpdateSortMenu();
+
+    // Phase 7: ファイル操作
+    void    LoadFileOperationPaths();
+    void    MoveCurrentImage(int slot);   // slot: 0-based (0=Path1, 9=Path10)
+    void    CopyCurrentImage(int slot);   // slot: 0-based
+    void    ShowContextMenu(int x, int y);
 
     //------------------------------------------------------------------------
     // Phase 6: cache / prefetch helpers

@@ -17,6 +17,12 @@ namespace
     constexpr UINT IDM_SORT_DATE_DESC   = 1013;
     constexpr UINT IDM_VIEW_SINGLE      = 1020;
     constexpr UINT IDM_VIEW_VSCROLL     = 1021;
+    // Scale mode for single-image view
+    constexpr UINT IDM_VIEW_SINGLE_FIT_WINDOW        = 1022;
+    constexpr UINT IDM_VIEW_SINGLE_FIT_WINDOW_SHRINK = 1023;
+    // Scale mode for vertical-scroll view
+    constexpr UINT IDM_VIEW_VSCROLL_FIT_WIDTH        = 1024;
+    constexpr UINT IDM_VIEW_VSCROLL_FIT_WIDTH_SHRINK = 1025;
 
     // Supported image extensions (lower case) --------------------------------
     constexpr const wchar_t* kSupportedExts[] =
@@ -133,6 +139,24 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     m_wheelScrollPx = GetPrivateProfileIntW(
         L"Navigation", L"WheelScrollPx", 200, m_configPath.c_str());
     if (m_wheelScrollPx < 1) m_wheelScrollPx = 200;
+
+    //-- Scale modes from config.ini [View] ----------------------------------
+    {
+        wchar_t buf[64] = {};
+        GetPrivateProfileStringW(L"View", L"SingleScaleMode",
+            L"fit_window", buf, _countof(buf), m_configPath.c_str());
+        if (_wcsicmp(buf, L"fit_window_shrink") == 0)
+            m_singleScaleMode = SingleScaleMode::FitWindowShrink;
+        else
+            m_singleScaleMode = SingleScaleMode::FitWindow;
+
+        GetPrivateProfileStringW(L"View", L"VScrollScaleMode",
+            L"fit_width_shrink", buf, _countof(buf), m_configPath.c_str());
+        if (_wcsicmp(buf, L"fit_width") == 0)
+            m_vScrollScaleMode = VScrollScaleMode::FitWidth;
+        else
+            m_vScrollScaleMode = VScrollScaleMode::FitWidthShrink;
+    }
 
     //-- COM ----------------------------------------------------------------
     HRESULT hr = CoInitializeEx(nullptr,
@@ -287,6 +311,16 @@ bool App::CreateMainWindow()
                 L"1\u679a\u8868\u793a(&S)");
     AppendMenuW(hView, MF_STRING,    IDM_VIEW_VSCROLL,
                 L"\u7e26\u30b9\u30af\u30ed\u30fc\u30eb(&V)");
+    AppendMenuW(hView, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hView, MF_STRING,    IDM_VIEW_SINGLE_FIT_WINDOW,
+                L"\u30a6\u30a3\u30f3\u30c9\u30a6\u306b\u5408\u308f\u305b\u308b(&W)");
+    AppendMenuW(hView, MF_STRING,    IDM_VIEW_SINGLE_FIT_WINDOW_SHRINK,
+                L"\u30a6\u30a3\u30f3\u30c9\u30a6\u306b\u5408\u308f\u305b\u308b\uff08\u7e2e\u5c0f\u306e\u307f\uff09(&R)");
+    AppendMenuW(hView, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hView, MF_STRING,    IDM_VIEW_VSCROLL_FIT_WIDTH,
+                L"\u6a2a\u5e45\u306b\u5408\u308f\u305b\u308b(&F)");
+    AppendMenuW(hView, MF_STRING,    IDM_VIEW_VSCROLL_FIT_WIDTH_SHRINK,
+                L"\u6a2a\u5e45\u306b\u5408\u308f\u305b\u308b\uff08\u7e2e\u5c0f\u306e\u307f\uff09(&G)");
 
     AppendMenuW(hMenuBar, MF_POPUP,
                 reinterpret_cast<UINT_PTR>(hFile),
@@ -527,7 +561,17 @@ void App::RenderSingleImage()
         const float clipW = rtSize.width;
         const float clipH = rtSize.height;
 
-        const float scale = (imgW > clipW) ? (clipW / imgW) : 1.0f;
+        float scale;
+        switch (m_singleScaleMode)
+        {
+        case SingleScaleMode::FitWindow:
+            scale = std::min(clipW / imgW, clipH / imgH);
+            break;
+        case SingleScaleMode::FitWindowShrink:
+        default:
+            scale = std::min(1.0f, std::min(clipW / imgW, clipH / imgH));
+            break;
+        }
         const float drawW = imgW * scale;
         const float drawH = imgH * scale;
 
@@ -768,6 +812,16 @@ void App::SaveWindowLayout() const
     write(L"Y",      r.top);
     write(L"Width",  r.right  - r.left);
     write(L"Height", r.bottom - r.top);
+
+    // Scale modes
+    WritePrivateProfileStringW(L"View", L"SingleScaleMode",
+        (m_singleScaleMode == SingleScaleMode::FitWindowShrink)
+            ? L"fit_window_shrink" : L"fit_window",
+        m_configPath.c_str());
+    WritePrivateProfileStringW(L"View", L"VScrollScaleMode",
+        (m_vScrollScaleMode == VScrollScaleMode::FitWidth)
+            ? L"fit_width" : L"fit_width_shrink",
+        m_configPath.c_str());
 }
 
 //=============================================================================
@@ -918,6 +972,28 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             break;
         case IDM_VIEW_VSCROLL:
             SwitchViewMode(ViewMode::VerticalScroll);
+            break;
+        case IDM_VIEW_SINGLE_FIT_WINDOW:
+            m_singleScaleMode = SingleScaleMode::FitWindow;
+            UpdateViewMenu();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            break;
+        case IDM_VIEW_SINGLE_FIT_WINDOW_SHRINK:
+            m_singleScaleMode = SingleScaleMode::FitWindowShrink;
+            UpdateViewMenu();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            break;
+        case IDM_VIEW_VSCROLL_FIT_WIDTH:
+            m_vScrollScaleMode = VScrollScaleMode::FitWidth;
+            if (m_viewMode == ViewMode::VerticalScroll) ClampScrollY();
+            UpdateViewMenu();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            break;
+        case IDM_VIEW_VSCROLL_FIT_WIDTH_SHRINK:
+            m_vScrollScaleMode = VScrollScaleMode::FitWidthShrink;
+            if (m_viewMode == ViewMode::VerticalScroll) ClampScrollY();
+            UpdateViewMenu();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
             break;
         }
         return 0;
@@ -1496,10 +1572,35 @@ void App::UpdateViewMenu()
     HMENU hView = GetSubMenu(hBar, 1);  // index 1 = 表示
     if (!hView) return;
 
+    const bool isSingle = (m_viewMode == ViewMode::SingleImage);
+
+    // --- View mode radio ---
     CheckMenuRadioItem(hView,
         IDM_VIEW_SINGLE, IDM_VIEW_VSCROLL,
-        (m_viewMode == ViewMode::SingleImage) ? IDM_VIEW_SINGLE : IDM_VIEW_VSCROLL,
+        isSingle ? IDM_VIEW_SINGLE : IDM_VIEW_VSCROLL,
         MF_BYCOMMAND);
+
+    // --- Single-image scale radio ---
+    CheckMenuRadioItem(hView,
+        IDM_VIEW_SINGLE_FIT_WINDOW, IDM_VIEW_SINGLE_FIT_WINDOW_SHRINK,
+        (m_singleScaleMode == SingleScaleMode::FitWindow)
+            ? IDM_VIEW_SINGLE_FIT_WINDOW : IDM_VIEW_SINGLE_FIT_WINDOW_SHRINK,
+        MF_BYCOMMAND);
+
+    // --- VScroll scale radio ---
+    CheckMenuRadioItem(hView,
+        IDM_VIEW_VSCROLL_FIT_WIDTH, IDM_VIEW_VSCROLL_FIT_WIDTH_SHRINK,
+        (m_vScrollScaleMode == VScrollScaleMode::FitWidth)
+            ? IDM_VIEW_VSCROLL_FIT_WIDTH : IDM_VIEW_VSCROLL_FIT_WIDTH_SHRINK,
+        MF_BYCOMMAND);
+
+    // --- Grey-out scale options that don't apply to the current view mode ---
+    const UINT singleEnable  = isSingle   ? MF_ENABLED : MF_GRAYED;
+    const UINT vscrollEnable = !isSingle  ? MF_ENABLED : MF_GRAYED;
+    EnableMenuItem(hView, IDM_VIEW_SINGLE_FIT_WINDOW,        MF_BYCOMMAND | singleEnable);
+    EnableMenuItem(hView, IDM_VIEW_SINGLE_FIT_WINDOW_SHRINK, MF_BYCOMMAND | singleEnable);
+    EnableMenuItem(hView, IDM_VIEW_VSCROLL_FIT_WIDTH,        MF_BYCOMMAND | vscrollEnable);
+    EnableMenuItem(hView, IDM_VIEW_VSCROLL_FIT_WIDTH_SHRINK, MF_BYCOMMAND | vscrollEnable);
 }
 
 //-----------------------------------------------------------------------------
@@ -1607,7 +1708,17 @@ float App::GetSlotDisplayHeight(int index) const
     const float imgH  = static_cast<float>(m_slots[index].imageHeight);
     if (imgW <= 0.0f || imgH <= 0.0f) return m_defaultSlotH;
 
-    const float scale = (imgW > viewW) ? (viewW / imgW) : 1.0f;
+    float scale;
+    switch (m_vScrollScaleMode)
+    {
+    case VScrollScaleMode::FitWidth:
+        scale = viewW / imgW;
+        break;
+    case VScrollScaleMode::FitWidthShrink:
+    default:
+        scale = (imgW > viewW) ? (viewW / imgW) : 1.0f;
+        break;
+    }
     return imgH * scale;
 }
 
@@ -1625,7 +1736,17 @@ float App::GetSlotDisplayWidth(int index) const
     const float imgW  = static_cast<float>(m_slots[index].imageWidth);
     if (imgW <= 0.0f) return viewW;
 
-    const float scale = (imgW > viewW) ? (viewW / imgW) : 1.0f;
+    float scale;
+    switch (m_vScrollScaleMode)
+    {
+    case VScrollScaleMode::FitWidth:
+        scale = viewW / imgW;
+        break;
+    case VScrollScaleMode::FitWidthShrink:
+    default:
+        scale = (imgW > viewW) ? (viewW / imgW) : 1.0f;
+        break;
+    }
     return imgW * scale;
 }
 

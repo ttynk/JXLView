@@ -25,6 +25,20 @@ enum class SortMode { NameAsc, NameDesc, DateAsc, DateDesc };
 enum class ViewMode { SingleImage, VerticalScroll };
 
 //=============================================================================
+// Scale modes for single-image view
+//   FitWindow       – fit both width and height (zoom in/out)
+//   FitWindowShrink – same but never upscale beyond 1:1
+//=============================================================================
+enum class SingleScaleMode { FitWindow, FitWindowShrink };
+
+//=============================================================================
+// Scale modes for vertical-scroll view
+//   FitWidth       – always stretch/shrink to viewport width
+//   FitWidthShrink – shrink only (original behaviour)
+//=============================================================================
+enum class VScrollScaleMode { FitWidth, FitWidthShrink };
+
+//=============================================================================
 // Per-image slot for vertical scroll mode (Phase 5)
 //=============================================================================
 struct ImageSlot
@@ -111,11 +125,13 @@ private:
     //------------------------------------------------------------------------
     // Phase 5: vertical scroll view state
     //------------------------------------------------------------------------
-    ViewMode                m_viewMode       = ViewMode::SingleImage;
-    double                  m_scrollY        = 0.0;
-    int                     m_gapPx          = 4;
-    int                     m_wheelScrollPx  = 200;
-    float                   m_defaultSlotH   = 600.0f;
+    ViewMode                m_viewMode        = ViewMode::SingleImage;
+    SingleScaleMode         m_singleScaleMode = SingleScaleMode::FitWindow;
+    VScrollScaleMode        m_vScrollScaleMode= VScrollScaleMode::FitWidthShrink;
+    double                  m_scrollY         = 0.0;
+    int                     m_gapPx           = 4;
+    int                     m_wheelScrollPx   = 200;
+    float                   m_defaultSlotH    = 600.0f;
     std::vector<ImageSlot>  m_slots;
 
     //------------------------------------------------------------------------

@@ -33,6 +33,50 @@ namespace
     constexpr int  kLabelW      = 90;    // width of the "N/Total" label (px)
     constexpr UINT IDC_TRACKBAR = 2001;
     constexpr UINT IDC_LABEL    = 2002;
+
+    // Subclass proc: make trackbar jump to clicked position on WM_LBUTTONDOWN
+    LRESULT CALLBACK TrackBarSubclassProc(
+        HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+        UINT_PTR /*uIdSubclass*/, DWORD_PTR /*dwRefData*/)
+    {
+        if (msg == WM_LBUTTONDOWN)
+        {
+            int mouseX = (short)LOWORD(lParam);
+
+            // TBM_GETCHANNELRECT gives the exact area in which the thumb travels
+            // (client coords of the trackbar).  rcClient.right is NOT the right
+            // base because the channel has internal left/right margins.
+            RECT rcChannel = {};
+            SendMessageW(hwnd, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&rcChannel));
+
+            RECT rcThumb = {};
+            SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&rcThumb));
+            int thumbHalfW = (rcThumb.right - rcThumb.left) / 2;
+
+            int rangeMin = static_cast<int>(SendMessageW(hwnd, TBM_GETRANGEMIN, 0, 0));
+            int rangeMax = static_cast<int>(SendMessageW(hwnd, TBM_GETRANGEMAX, 0, 0));
+            int range    = rangeMax - rangeMin;
+
+            // Thumb centre travels from (channelLeft + thumbHalfW)
+            // to (channelRight - thumbHalfW)
+            int trackStart = rcChannel.left  + thumbHalfW;
+            int trackEnd   = rcChannel.right - thumbHalfW;
+            int trackW     = trackEnd - trackStart;
+
+            if (trackW > 0 && range > 0)
+            {
+                int newPos = rangeMin + static_cast<int>(
+                    round(static_cast<double>(mouseX - trackStart) / trackW * range));
+                newPos = std::max(rangeMin, std::min(rangeMax, newPos));
+                SendMessageW(hwnd, TBM_SETPOS, TRUE, newPos);
+                SendMessageW(GetParent(hwnd), WM_HSCROLL,
+                    MAKEWPARAM(TB_THUMBPOSITION, newPos),
+                    reinterpret_cast<LPARAM>(hwnd));
+            }
+            // Fall through to DefSubclassProc so the trackbar can start drag
+        }
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
 }
 
 //=============================================================================
@@ -287,6 +331,10 @@ bool App::CreateMainWindow()
             WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS | TBS_TOOLTIPS,
             0, imgH, fullW - kLabelW, kTrackBarH,
             m_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(IDC_TRACKBAR)), m_hInst, nullptr);
+
+        // Subclass the trackbar so that clicking the channel jumps to exact position
+        if (m_hwndTrackBar)
+            SetWindowSubclass(m_hwndTrackBar, TrackBarSubclassProc, 0, 0);
 
         m_hwndLabel = CreateWindowExW(
             0, L"STATIC", L"0/0",
@@ -1378,9 +1426,11 @@ void App::UpdateTrackBar()
         return;
     }
 
-    // TBM_SETRANGE: wParam=redraw, lParam=MAKELPARAM(min,max)
-    SendMessageW(m_hwndTrackBar, TBM_SETRANGE, FALSE,
-                 MAKELPARAM(0, total - 1));
+    // TBM_SETRANGE uses MAKELPARAM which truncates to 16-bit (max 65535).
+    // Use TBM_SETRANGEMIN / TBM_SETRANGEMAX to support >65535 files.
+    SendMessageW(m_hwndTrackBar, TBM_SETRANGEMIN, FALSE, 0);
+    SendMessageW(m_hwndTrackBar, TBM_SETRANGEMAX, FALSE,
+                 static_cast<LPARAM>(total - 1));
     SendMessageW(m_hwndTrackBar, TBM_SETPOS,   TRUE,
                  static_cast<LPARAM>(m_currentIndex));
 

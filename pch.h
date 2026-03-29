@@ -11,6 +11,7 @@
 #include <shlwapi.h>
 #include <shellapi.h>       // DragAcceptFiles, WM_DROPFILES
 #include <shlobj.h>         // IFileOpenDialog
+#include <windowsx.h>       // GET_X_LPARAM / GET_Y_LPARAM
 #include <commctrl.h>       // TrackBar (Common Controls)
 
 #include <string>

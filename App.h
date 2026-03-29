@@ -142,6 +142,12 @@ private:
     int              m_prefetchCount   = 5;
 
     //------------------------------------------------------------------------
+    // Drag-out state (Phase 7.5)
+    //------------------------------------------------------------------------
+    POINT m_dragStart   = {};
+    bool  m_dragPending = false;
+
+    //------------------------------------------------------------------------
     // Background indexer (Phase 2)
     //------------------------------------------------------------------------
     std::thread             m_indexThread;
@@ -198,6 +204,9 @@ private:
     int     FindFocusImage() const;
     void    ClampScrollY();
     void    UpdateViewMenu();
+
+    // Phase 7.5: OLE drag-out
+    void    StartDragDrop();
     void    UpdateSortMenu();
 
     //------------------------------------------------------------------------

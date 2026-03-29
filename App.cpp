@@ -83,7 +83,159 @@ namespace
         }
         return DefSubclassProc(hwnd, msg, wParam, lParam);
     }
-}
+
+    // =========================================================================
+    // Phase 7.5: OLE Drag Source – IDropSource implementation
+    // =========================================================================
+    class DropSource final : public IDropSource
+    {
+    public:
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+        {
+            if (riid == IID_IUnknown || riid == IID_IDropSource)
+            {
+                *ppv = static_cast<IDropSource*>(this);
+                AddRef();
+                return S_OK;
+            }
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef()  override { return InterlockedIncrement(&m_ref); }
+        ULONG STDMETHODCALLTYPE Release() override
+        {
+            ULONG r = InterlockedDecrement(&m_ref);
+            if (r == 0) delete this;
+            return r;
+        }
+        HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL fEscape, DWORD grfKeyState) override
+        {
+            if (fEscape)                      return DRAGDROP_S_CANCEL;
+            if (!(grfKeyState & MK_LBUTTON))  return DRAGDROP_S_DROP;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override
+        {
+            return DRAGDROP_S_USEDEFAULTCURSORS;
+        }
+    private:
+        LONG m_ref = 1;
+    };
+
+    // =========================================================================
+    // Phase 7.5: OLE Drag Source – CF_HDROP IDataObject implementation
+    // =========================================================================
+    class FileDropObject final : public IDataObject
+    {
+    public:
+        // Takes ownership of hDropFiles (a CF_HDROP HGLOBAL)
+        explicit FileDropObject(HGLOBAL hDropFiles) : m_hDropFiles(hDropFiles) {}
+        ~FileDropObject()
+        {
+            if (m_hDropFiles) { GlobalFree(m_hDropFiles); m_hDropFiles = nullptr; }
+        }
+
+        // IUnknown
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+        {
+            if (riid == IID_IUnknown || riid == IID_IDataObject)
+            {
+                *ppv = static_cast<IDataObject*>(this);
+                AddRef();
+                return S_OK;
+            }
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef()  override { return InterlockedIncrement(&m_ref); }
+        ULONG STDMETHODCALLTYPE Release() override
+        {
+            ULONG r = InterlockedDecrement(&m_ref);
+            if (r == 0) delete this;
+            return r;
+        }
+
+        // IDataObject::GetData – CF_HDROP のみサポート
+        HRESULT STDMETHODCALLTYPE GetData(FORMATETC* pFmt, STGMEDIUM* pMed) override
+        {
+            if (!pFmt || !pMed) return E_INVALIDARG;
+            if (!(pFmt->cfFormat == CF_HDROP && (pFmt->tymed & TYMED_HGLOBAL)))
+                return DV_E_FORMATETC;
+
+            const SIZE_T sz    = GlobalSize(m_hDropFiles);
+            HGLOBAL      hCopy = GlobalAlloc(GHND, sz);
+            if (!hCopy) return E_OUTOFMEMORY;
+
+            void* pSrc = GlobalLock(m_hDropFiles);
+            void* pDst = GlobalLock(hCopy);
+            if (!pSrc || !pDst)
+            {
+                if (pSrc) GlobalUnlock(m_hDropFiles);
+                if (pDst) GlobalUnlock(hCopy);
+                GlobalFree(hCopy);
+                return E_UNEXPECTED;
+            }
+            memcpy(pDst, pSrc, sz);
+            GlobalUnlock(m_hDropFiles);
+            GlobalUnlock(hCopy);
+
+            pMed->tymed          = TYMED_HGLOBAL;
+            pMed->hGlobal        = hCopy;
+            pMed->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* pFmt) override
+        {
+            if (pFmt && pFmt->cfFormat == CF_HDROP && (pFmt->tymed & TYMED_HGLOBAL))
+                return S_OK;
+            return DV_E_FORMATETC;
+        }
+
+        // 未使用の IDataObject メソッド
+        HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*)               override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC*, FORMATETC* pOut) override
+        {
+            if (pOut) pOut->ptd = nullptr;
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE SetData(FORMATETC*, STGMEDIUM*, BOOL)              override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD, IEnumFORMATETC**)             override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*)   override { return OLE_E_ADVISENOTSUPPORTED; }
+        HRESULT STDMETHODCALLTYPE DUnadvise(DWORD)                                   override { return OLE_E_ADVISENOTSUPPORTED; }
+        HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA**)                       override { return OLE_E_ADVISENOTSUPPORTED; }
+
+    private:
+        LONG    m_ref        = 1;
+        HGLOBAL m_hDropFiles = nullptr;
+    };
+
+    // CF_HDROP HGLOBAL を単一ファイルパスから構築するヘルパー
+    HGLOBAL BuildDropFilesGlobal(const std::wstring& path)
+    {
+        // レイアウト: DROPFILES + パス文字列 + ダブルNUL終端
+        const size_t cchPath   = path.size() + 1;  // L'\0' を含む
+        const size_t totalSize = sizeof(DROPFILES) + (cchPath + 1) * sizeof(wchar_t);
+
+        HGLOBAL hGlobal = GlobalAlloc(GHND, totalSize);
+        if (!hGlobal) return nullptr;
+
+        auto* pDrop = static_cast<DROPFILES*>(GlobalLock(hGlobal));
+        if (!pDrop) { GlobalFree(hGlobal); return nullptr; }
+        pDrop->pFiles      = sizeof(DROPFILES);
+        pDrop->pt          = {};
+        pDrop->fNC         = FALSE;
+        pDrop->fWide       = TRUE;
+
+        auto* pStr = reinterpret_cast<wchar_t*>(pDrop + 1);
+        wmemcpy(pStr, path.c_str(), cchPath);  // パス + L'\0'
+        pStr[cchPath] = L'\0';                 // ダブルNUL終端（2個目）
+
+        GlobalUnlock(hGlobal);
+        return hGlobal;
+    }
+
+} // anonymous namespace
 
 //=============================================================================
 // Construction / Destruction
@@ -107,7 +259,7 @@ App::~App()
         DestroyAcceleratorTable(m_hAccel);
         m_hAccel = nullptr;
     }
-    CoUninitialize();
+    OleUninitialize();
 }
 
 //=============================================================================
@@ -158,9 +310,8 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
             m_vScrollScaleMode = VScrollScaleMode::FitWidthShrink;
     }
 
-    //-- COM ----------------------------------------------------------------
-    HRESULT hr = CoInitializeEx(nullptr,
-        COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    //-- COM + OLE (OleInitialize is required for DoDragDrop) ---------------
+    HRESULT hr = OleInitialize(nullptr);
     if (FAILED(hr)) return false;
 
     //-- Common Controls (required for TrackBar / seekbar) ------------------
@@ -1101,6 +1252,46 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         }
         return 0;
 
+    // Phase 7.5: ドラッグ出力 ─────────────────────────────────────────────
+    case WM_LBUTTONDOWN:
+        if (m_currentIndex >= 0 && !m_files.empty())
+        {
+            m_dragStart   = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            m_dragPending = true;
+            SetCapture(m_hwnd);
+        }
+        return 0;
+
+    case WM_MOUSEMOVE:
+        if (m_dragPending)
+        {
+            const int dx = std::abs(GET_X_LPARAM(lParam) - m_dragStart.x);
+            const int dy = std::abs(GET_Y_LPARAM(lParam) - m_dragStart.y);
+            if (dx >= GetSystemMetrics(SM_CXDRAG) ||
+                dy >= GetSystemMetrics(SM_CYDRAG))
+            {
+                m_dragPending = false;
+                ReleaseCapture();
+                StartDragDrop();
+            }
+            return 0;
+        }
+        return DefWindowProcW(m_hwnd, msg, wParam, lParam);
+
+    case WM_LBUTTONUP:
+        if (m_dragPending)
+        {
+            m_dragPending = false;
+            ReleaseCapture();
+            return 0;
+        }
+        // TODO: ここでシングルクリック処理を実装する（Phase 以降）
+        break;
+
+    case WM_CAPTURECHANGED:
+        m_dragPending = false;
+        return 0;
+
     case WM_APP_INDEX_DONE:
         {
             std::vector<FileEntry> incoming;
@@ -1856,4 +2047,59 @@ void App::TriggerPrefetch()
     }
 
     m_prefetch.UpdatePrefetch(paths);
+}
+
+//=============================================================================
+// StartDragDrop  –  現在画像を CF_HDROP として OLE ドラッグ開始 (Phase 7.5)
+//=============================================================================
+
+void App::StartDragDrop()
+{
+    if (m_currentIndex < 0 ||
+        m_currentIndex >= static_cast<int>(m_files.size()))
+        return;
+
+    const std::wstring& path = m_files[m_currentIndex].path;
+
+    // CF_HDROP 形式の HGLOBAL を構築
+    HGLOBAL hDropFiles = BuildDropFilesGlobal(path);
+    if (!hDropFiles) return;
+
+    // IDataObject と IDropSource を生成
+    auto* pDataObj = new(std::nothrow) FileDropObject(hDropFiles); // hDropFiles の所有権を渡す
+    if (!pDataObj) { GlobalFree(hDropFiles); return; }
+    auto* pDropSrc = new(std::nothrow) DropSource();
+    if (!pDropSrc) { pDataObj->Release(); return; }
+
+    // 自ウィンドウへの再ドロップを防ぐため、DoDragDrop の間だけ
+    // DragAcceptFiles によるドロップターゲット登録を一時的に解除する。
+    // 解除しないと DoDragDrop がビューア内でのリリースを「自ウィンドウへの
+    // ドロップ成功」と判断し WM_DROPFILES → OpenPath → 再インデックス →
+    // WM_APP_INDEX_DONE → NavigateTo によるスナップバックが発生する。
+    DragAcceptFiles(m_hwnd, FALSE);
+
+    // DoDragDrop はドロップが完了するまでブロックする
+    DWORD effectActual = DROPEFFECT_NONE;
+    DoDragDrop(pDataObj, pDropSrc, DROPEFFECT_COPY, &effectActual);
+
+    // ドロップターゲットを再登録する
+    DragAcceptFiles(m_hwnd, TRUE);
+
+    pDropSrc->Release();
+    pDataObj->Release();
+
+    // DoDragDrop は内部メッセージループを持つブロッキング呼び出しのため、
+    // ドラッグ中に WM_MOUSEWHEEL・WM_KEYDOWN・WM_HSCROLL などが
+    // メッセージキューに蓄積されることがある。
+    // キャンセル後にこれらが処理されると意図しないスクロールや画像遷移が
+    // 発生するため、ここで破棄する。
+    {
+        MSG tmp = {};
+        // マウスメッセージ全体（WM_MOUSEWHEEL 0x020A を含む範囲）
+        while (PeekMessageW(&tmp, m_hwnd, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE)) {}
+        // キーボードメッセージ（VK_NEXT/VK_PRIOR 等）
+        while (PeekMessageW(&tmp, m_hwnd, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE)) {}
+        // シークバーからの横スクロール通知
+        while (PeekMessageW(&tmp, m_hwnd, WM_HSCROLL, WM_VSCROLL, PM_REMOVE)) {}
+    }
 }

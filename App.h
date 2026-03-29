@@ -160,6 +160,8 @@ private:
     std::atomic<bool>       m_cancelIndex{false};
     std::mutex              m_pendingMutex;
     std::vector<FileEntry>  m_pendingFiles;  // staging area for background thread
+    std::wstring            m_currentFolder; // folder currently indexed
+    bool                    m_isReloading = false; // true when F5 reload in progress
 
     //------------------------------------------------------------------------
     // Setup helpers
@@ -187,6 +189,7 @@ private:
     void OpenFolderDialog();
     void OpenPath(const std::wstring& path);
     void StartIndexing(const std::wstring& folder);
+    void ReloadFolder();
     void StopIndexer();
     void IndexerThread(std::wstring folder, int maxDepth);
     void IndexFolderRecurse(const std::wstring& dir, int depth, int maxDepth,

@@ -1195,6 +1195,12 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
 
     // Phase 3+5 ── keyboard & mouse navigation ──────────────────────────
     case WM_KEYDOWN:
+        // F5: フォルダ再読み込み（ファイル一覧の有無によらず実行可）
+        if (wParam == VK_F5)
+        {
+            ReloadFolder();
+            return 0;
+        }
         if (!m_files.empty())
         {
             if (m_viewMode == ViewMode::SingleImage)
@@ -1345,33 +1351,93 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             }
             if (!incoming.empty())
             {
-                m_files = std::move(incoming);
-                SortFileList();
-
-                // Phase 6: clear cache for new folder
-                m_cache.Clear();
-
-                // Phase 5: reset slots
-                ClearSlots();
-                if (m_viewMode == ViewMode::VerticalScroll)
-                    m_slots.resize(m_files.size());
-                m_scrollY = 0.0;
-
-                int target = 0;
-                if (!m_pendingStartPath.empty())
+                if (m_isReloading)
                 {
-                    for (int i = 0; i < (int)m_files.size(); ++i)
+                    // ── F5 リロード: 現在のファイルパスを保持したまま一覧を更新 ──
+                    m_isReloading = false;
+
+                    // リロード前の表示ファイルを記憶
+                    std::wstring prevPath;
+                    if (m_currentIndex >= 0 && m_currentIndex < (int)m_files.size())
+                        prevPath = m_files[m_currentIndex].path;
+
+                    // ファイル一覧を差し替え
+                    m_files = std::move(incoming);
+                    SortFileList();
+
+                    // キャッシュ・スロットをクリア（差し替え後）
+                    m_cache.Clear();
+                    ClearSlots();
+                    if (m_viewMode == ViewMode::VerticalScroll)
+                        m_slots.resize(m_files.size());
+
+                    // 同じファイルを探す
+                    int target = -1;
+                    if (!prevPath.empty())
                     {
-                        if (_wcsicmp(m_files[i].path.c_str(),
-                                     m_pendingStartPath.c_str()) == 0)
+                        for (int i = 0; i < (int)m_files.size(); ++i)
                         {
-                            target = i;
-                            break;
+                            if (_wcsicmp(m_files[i].path.c_str(), prevPath.c_str()) == 0)
+                            {
+                                target = i;
+                                break;
+                            }
                         }
                     }
-                    m_pendingStartPath.clear();
+                    // 見つからなかった場合は近い位置（末尾クランプ）へ
+                    if (target < 0)
+                    {
+                        if (!m_files.empty())
+                            target = std::min(m_currentIndex,
+                                              (int)m_files.size() - 1);
+                        if (target < 0) target = 0;
+                    }
+                    NavigateTo(target);
                 }
-                NavigateTo(m_files.empty() ? -1 : target);
+                else
+                {
+                    // ── 通常の新規フォルダ読み込み ──
+                    m_files = std::move(incoming);
+                    SortFileList();
+
+                    // Phase 6: clear cache for new folder
+                    m_cache.Clear();
+
+                    // Phase 5: reset slots
+                    ClearSlots();
+                    if (m_viewMode == ViewMode::VerticalScroll)
+                        m_slots.resize(m_files.size());
+                    m_scrollY = 0.0;
+
+                    int target = 0;
+                    if (!m_pendingStartPath.empty())
+                    {
+                        for (int i = 0; i < (int)m_files.size(); ++i)
+                        {
+                            if (_wcsicmp(m_files[i].path.c_str(),
+                                         m_pendingStartPath.c_str()) == 0)
+                            {
+                                target = i;
+                                break;
+                            }
+                        }
+                        m_pendingStartPath.clear();
+                    }
+                    NavigateTo(m_files.empty() ? -1 : target);
+                }
+            }
+            else
+            {
+                // 0件だったケース（リロード後にファイルが消えた等）
+                if (m_isReloading)
+                {
+                    m_isReloading = false;
+                    m_files.clear();
+                    ClearSlots();
+                    m_cache.Clear();
+                    m_scrollY = 0.0;
+                    NavigateTo(-1);
+                }
             }
         }
         return 0;
@@ -1491,6 +1557,8 @@ void App::StartIndexing(const std::wstring& folder)
 {
     StopIndexer();   // 既存スレッドをキャンセル・待機
 
+    m_currentFolder = folder;   // リロード用に記憶
+
     const int rawDepth = GetPrivateProfileIntW(
         L"Folder", L"SubfolderDepth", 0, m_configPath.c_str());
     const int maxDepth = std::max(0, std::min(10, rawDepth));
@@ -1512,6 +1580,17 @@ void App::StopIndexer()
 
     std::lock_guard<std::mutex> lk(m_pendingMutex);
     m_pendingFiles.clear();
+}
+
+//=============================================================================
+// ReloadFolder  –  F5 押下時: 現在のフォルダをバックグラウンドで再読み込み
+//=============================================================================
+
+void App::ReloadFolder()
+{
+    if (m_currentFolder.empty()) return;
+    m_isReloading = true;
+    StartIndexing(m_currentFolder);
 }
 
 //=============================================================================

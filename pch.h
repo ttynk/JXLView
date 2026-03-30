@@ -14,7 +14,6 @@
 #include <windowsx.h>       // GET_X_LPARAM / GET_Y_LPARAM
 #include <commctrl.h>       // TrackBar (Common Controls)
 #include <dwmapi.h>         // DwmExtendFrameIntoClientArea
-#pragma comment(lib, "dwmapi.lib")
 
 #include <string>
 #include <vector>

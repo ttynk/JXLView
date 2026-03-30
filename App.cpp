@@ -39,9 +39,7 @@ namespace
     constexpr UINT IDM_COPY_BASE = 1111;   // IDM_COPY_BASE+0 .. IDM_COPY_BASE+9
 
     // Phase 3: seekbar layout constants ------------------------------------
-    constexpr int  kTrackBarH   = 30;    // height of the seekbar strip (px)
     constexpr int  kLabelW      = 90;    // width of the "N/Total" label (px)
-    constexpr int  kHotZoneH    = 60;    // hot-zone height at top/bottom for UI trigger (px)
     constexpr int  kTitleBtnW   = 46;    // title bar button width (px)
     constexpr UINT IDC_TRACKBAR = 2001;
     constexpr UINT IDC_LABEL    = 2002;
@@ -326,6 +324,47 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
             m_vScrollScaleMode = VScrollScaleMode::FitWidthShrink;
     }
 
+    //-- TitleBar / TrackBar settings from config.ini [TitleBar] ------------
+    {
+        m_titleBarH = GetPrivateProfileIntW(
+            L"TitleBar", L"Height", 30, m_configPath.c_str());
+        if (m_titleBarH < 16) m_titleBarH = 16;
+
+        m_trackBarH = GetPrivateProfileIntW(
+            L"TitleBar", L"TrackBarHeight", 30, m_configPath.c_str());
+        if (m_trackBarH < 16) m_trackBarH = 16;
+
+        m_topHotZoneH = GetPrivateProfileIntW(
+            L"TitleBar", L"TopHotZoneH", 60, m_configPath.c_str());
+        if (m_topHotZoneH < 1) m_topHotZoneH = 60;
+
+        m_bottomHotZoneH = GetPrivateProfileIntW(
+            L"TitleBar", L"BottomHotZoneH", 60, m_configPath.c_str());
+        if (m_bottomHotZoneH < 1) m_bottomHotZoneH = 60;
+
+        wchar_t fontBuf[LF_FACESIZE] = {};
+        GetPrivateProfileStringW(L"TitleBar", L"Font",
+            L"Segoe UI", fontBuf, LF_FACESIZE, m_configPath.c_str());
+        m_titleFontName = fontBuf;
+
+        // Colors: 6-digit hex RGB without '0x' prefix (e.g. "1E1E2E")
+        auto readRgb = [&](const wchar_t* key, DWORD def) -> DWORD
+        {
+            wchar_t buf[16] = {};
+            GetPrivateProfileStringW(L"TitleBar", key, L"", buf, _countof(buf),
+                m_configPath.c_str());
+            if (buf[0] != L'\0')
+            {
+                wchar_t* end = nullptr;
+                const DWORD v = static_cast<DWORD>(wcstoul(buf, &end, 16));
+                if (end != buf) return v;
+            }
+            return def;
+        };
+        m_titleBgColorRgb   = readRgb(L"BgColor",   0x1E1E2E);
+        m_titleTextColorRgb = readRgb(L"TextColor", 0xCCCCCC);
+    }
+
     //-- COM + OLE (OleInitialize is required for DoDragDrop) ---------------
     HRESULT hr = OleInitialize(nullptr);
     if (FAILED(hr)) return false;
@@ -536,12 +575,12 @@ bool App::CreateMainWindow()
         GetClientRect(m_hwnd, &rcClient);
         const int fullW = rcClient.right;
         const int fullH = rcClient.bottom;
-        const int barY  = fullH > kTrackBarH ? fullH - kTrackBarH : 0;
+        const int barY  = fullH > m_trackBarH ? fullH - m_trackBarH : 0;
 
         m_hwndTrackBar = CreateWindowExW(
             0, TRACKBAR_CLASSW, nullptr,
             WS_CHILD | TBS_HORZ | TBS_NOTICKS | TBS_TOOLTIPS,   // WS_VISIBLE なし
-            0, barY, fullW - kLabelW, kTrackBarH,
+            0, barY, fullW - kLabelW, m_trackBarH,
             m_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(IDC_TRACKBAR)), m_hInst, nullptr);
 
         // Subclass the trackbar so that clicking the channel jumps to exact position
@@ -551,7 +590,7 @@ bool App::CreateMainWindow()
         m_hwndLabel = CreateWindowExW(
             0, L"STATIC", L"0/0",
             WS_CHILD | SS_CENTER | SS_CENTERIMAGE,               // WS_VISIBLE なし
-            fullW - kLabelW, barY, kLabelW, kTrackBarH,
+            fullW - kLabelW, barY, kLabelW, m_trackBarH,
             m_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(IDC_LABEL)), m_hInst, nullptr);
     }
 
@@ -589,33 +628,37 @@ HRESULT App::InitD2D()
     }
 
     // タイトルバー用テキストフォーマット (左揃え・垂直中央)
-    if (SUCCEEDED(hr))
-        hr = m_pDWrite->CreateTextFormat(
-            L"Segoe UI", nullptr,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            12.0f, L"ja-JP",
-            &m_pTitleFormat);
-    if (SUCCEEDED(hr))
     {
-        m_pTitleFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        m_pTitleFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
+        const wchar_t* const titleFont =
+            m_titleFontName.empty() ? L"Segoe UI" : m_titleFontName.c_str();
+        if (SUCCEEDED(hr))
+            hr = m_pDWrite->CreateTextFormat(
+                titleFont, nullptr,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                12.0f, L"ja-JP",
+                &m_pTitleFormat);
+        if (SUCCEEDED(hr))
+        {
+            m_pTitleFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            m_pTitleFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
 
-    // タイトルバーボタン用テキストフォーマット (中央揃え)
-    if (SUCCEEDED(hr))
-        hr = m_pDWrite->CreateTextFormat(
-            L"Segoe UI", nullptr,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            12.0f, L"ja-JP",
-            &m_pTitleBtnFormat);
-    if (SUCCEEDED(hr))
-    {
-        m_pTitleBtnFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        m_pTitleBtnFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        // タイトルバーボタン用テキストフォーマット (中央揃え)
+        if (SUCCEEDED(hr))
+            hr = m_pDWrite->CreateTextFormat(
+                titleFont, nullptr,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                12.0f, L"ja-JP",
+                &m_pTitleBtnFormat);
+        if (SUCCEEDED(hr))
+        {
+            m_pTitleBtnFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            m_pTitleBtnFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
     }
 
     return hr;
@@ -666,6 +709,16 @@ HRESULT App::CreateDeviceResources()
     if (SUCCEEDED(hr) && m_pBitmap == nullptr && !m_imagePath.empty())
         (void)LoadImageBitmap(m_imagePath);  // errors shown as placeholder
 
+    // Title bar brushes (non-fatal; just skip rendering if creation fails)
+    if (SUCCEEDED(hr))
+    {
+        (void)m_pRT->CreateSolidColorBrush(D2D1::ColorF(m_titleBgColorRgb),    &m_pTitleBgBrush);
+        (void)m_pRT->CreateSolidColorBrush(D2D1::ColorF(m_titleTextColorRgb),  &m_pTitleTextBrush);
+        (void)m_pRT->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White),  &m_pTitleSymBrush);
+        (void)m_pRT->CreateSolidColorBrush(D2D1::ColorF(0x3A3A3A),             &m_pTitleHovNormalBrush);
+        (void)m_pRT->CreateSolidColorBrush(D2D1::ColorF(0xC42B1C),             &m_pTitleHovCloseBrush);
+    }
+
     return hr;
 }
 
@@ -683,6 +736,11 @@ void App::DiscardDeviceResources()
         SafeRelease(s.pBitmap);
         s.decodeFailed = false;  // allow retry after device recreation
     }
+    SafeRelease(m_pTitleBgBrush);
+    SafeRelease(m_pTitleTextBrush);
+    SafeRelease(m_pTitleSymBrush);
+    SafeRelease(m_pTitleHovNormalBrush);
+    SafeRelease(m_pTitleHovCloseBrush);
     SafeRelease(m_pRT);
 }
 
@@ -1061,66 +1119,47 @@ void App::StartNcMouseTracking()
 void App::RenderTitleBar()
 {
     if (!m_topUIVisible || !m_pRT || !m_pTitleFormat || !m_pTitleBtnFormat) return;
+    if (!m_pTitleBgBrush || !m_pTitleTextBrush || !m_pTitleSymBrush) return;
 
     const D2D1_SIZE_F sz = m_pRT->GetSize();
     const float w  = sz.width;
-    const float bh = static_cast<float>(kTrackBarH);
+    const float bh = static_cast<float>(m_titleBarH);
     const float bw = static_cast<float>(kTitleBtnW);
 
     // \u80cc\u666f\u77e9\u5f62
     {
-        ID2D1SolidColorBrush* pBg = nullptr;
-        if (SUCCEEDED(m_pRT->CreateSolidColorBrush(D2D1::ColorF(0x1E1E2E), &pBg)))
-        {
-            m_pRT->FillRectangle(D2D1::RectF(0, 0, w, bh), pBg);
-            SafeRelease(pBg);
-        }
+        m_pRT->FillRectangle(D2D1::RectF(0, 0, w, bh), m_pTitleBgBrush);
     }
 
     // \u30bf\u30a4\u30c8\u30eb\u30c6\u30ad\u30b9\u30c8
     {
         wchar_t title[512] = {};
         GetWindowTextW(m_hwnd, title, _countof(title));
-        ID2D1SolidColorBrush* pText = nullptr;
-        if (SUCCEEDED(m_pRT->CreateSolidColorBrush(D2D1::ColorF(0xCCCCCC), &pText)))
-        {
-            m_pRT->DrawTextW(title, static_cast<UINT32>(wcslen(title)),
-                m_pTitleFormat,
-                D2D1::RectF(8.0f, 0, w - bw * 3.0f, bh), pText);
-            SafeRelease(pText);
-        }
+        m_pRT->DrawTextW(title, static_cast<UINT32>(wcslen(title)),
+            m_pTitleFormat,
+            D2D1::RectF(8.0f, 0, w - bw * 3.0f, bh), m_pTitleTextBrush);
     }
 
     // \u30a6\u30a3\u30f3\u30c9\u30a6\u30dc\u30bf\u30f3: [_] [\u25a1/\u274f] [\u00d7]
-    struct BtnDef { float x; int id; const wchar_t* sym; DWORD hoverRGB; };
+    struct BtnDef { float x; int id; const wchar_t* sym; };
     const BtnDef btns[] = {
-        { w - bw * 3, 1, L"\u2014",  0x3A3A3A },  // \u6700\u5c0f\u5316: \u2014
-        { w - bw * 2, 2, IsZoomed(m_hwnd) ? L"\u274f" : L"\u25a1", 0x3A3A3A }, // \u6700\u5927\u5316/\u5fa9\u5143
-        { w - bw,     3, L"\u00d7",  0xC42B1C },  // \u9589\u3058\u308b: \u00d7
+        { w - bw * 3, 1, L"\u2014" },                                    // \u6700\u5c0f\u5316
+        { w - bw * 2, 2, IsZoomed(m_hwnd) ? L"\u274f" : L"\u25a1" },    // \u6700\u5927\u5316/\u5fa9\u5143
+        { w - bw,     3, L"\u00d7" },                                    // \u9589\u3058\u308b
     };
 
     for (const auto& btn : btns)
     {
         if (m_hoveredTitleBtn == btn.id)
         {
-            const float r = static_cast<float>((btn.hoverRGB >> 16) & 0xFF) / 255.0f;
-            const float g = static_cast<float>((btn.hoverRGB >>  8) & 0xFF) / 255.0f;
-            const float b = static_cast<float>( btn.hoverRGB        & 0xFF) / 255.0f;
-            ID2D1SolidColorBrush* pHov = nullptr;
-            if (SUCCEEDED(m_pRT->CreateSolidColorBrush(D2D1::ColorF(r, g, b), &pHov)))
-            {
+            ID2D1SolidColorBrush* pHov =
+                (btn.id == 3) ? m_pTitleHovCloseBrush : m_pTitleHovNormalBrush;
+            if (pHov)
                 m_pRT->FillRectangle(D2D1::RectF(btn.x, 0, btn.x + bw, bh), pHov);
-                SafeRelease(pHov);
-            }
         }
-        ID2D1SolidColorBrush* pSym = nullptr;
-        if (SUCCEEDED(m_pRT->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &pSym)))
-        {
-            m_pRT->DrawTextW(btn.sym, static_cast<UINT32>(wcslen(btn.sym)),
-                m_pTitleBtnFormat,
-                D2D1::RectF(btn.x, 0, btn.x + bw, bh), pSym);
-            SafeRelease(pSym);
-        }
+        m_pRT->DrawTextW(btn.sym, static_cast<UINT32>(wcslen(btn.sym)),
+            m_pTitleBtnFormat,
+            D2D1::RectF(btn.x, 0, btn.x + bw, bh), m_pTitleSymBrush);
     }
 }
 
@@ -1242,17 +1281,17 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             const UINT rtH   = fullH > 0 ? fullH : 1u;  // オーバーレイ: RT は全高さ
             m_pRT->Resize(D2D1::SizeU(fullW, rtH));
             // シークバーは下端にオーバーレイ配置
-            const int barY = static_cast<int>(fullH) > kTrackBarH
-                             ? static_cast<int>(fullH) - kTrackBarH : 0;
+            const int barY = static_cast<int>(fullH) > m_trackBarH
+                             ? static_cast<int>(fullH) - m_trackBarH : 0;
             if (m_hwndTrackBar)
                 SetWindowPos(m_hwndTrackBar, nullptr,
                     0, barY,
-                    static_cast<int>(fullW) - kLabelW, kTrackBarH,
+                    static_cast<int>(fullW) - kLabelW, m_trackBarH,
                     SWP_NOZORDER | SWP_NOACTIVATE);
             if (m_hwndLabel)
                 SetWindowPos(m_hwndLabel, nullptr,
                     static_cast<int>(fullW) - kLabelW, barY,
-                    kLabelW, kTrackBarH,
+                    kLabelW, m_trackBarH,
                     SWP_NOZORDER | SWP_NOACTIVATE);
             // Phase 5: clamp scroll position after resize
             if (m_viewMode == ViewMode::VerticalScroll)
@@ -1318,7 +1357,7 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         {
             POINT cpt = pt;
             ScreenToClient(m_hwnd, &cpt);
-            if (cpt.y < kTrackBarH)
+            if (cpt.y < m_titleBarH)
             {
                 RECT crc;
                 GetClientRect(m_hwnd, &crc);
@@ -1580,8 +1619,8 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             RECT crc = {};
             GetClientRect(m_hwnd, &crc);
             const int my = GET_Y_LPARAM(lParam);
-            SetTopUIVisible(my < kHotZoneH);
-            SetBottomUIVisible(my > crc.bottom - kHotZoneH);
+            SetTopUIVisible(my < m_topHotZoneH);
+            SetBottomUIVisible(my > crc.bottom - m_bottomHotZoneH);
             StartMouseTracking();
         }
         return DefWindowProcW(m_hwnd, msg, wParam, lParam);
@@ -1593,8 +1632,8 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             ScreenToClient(m_hwnd, &pt);
             RECT crc = {};
             GetClientRect(m_hwnd, &crc);
-            SetTopUIVisible(pt.y < kHotZoneH);
-            SetBottomUIVisible(pt.y > crc.bottom - kHotZoneH);
+            SetTopUIVisible(pt.y < m_topHotZoneH);
+            SetBottomUIVisible(pt.y > crc.bottom - m_bottomHotZoneH);
 
             // ボタンホバー状態を更新
             int newHover = 0;
@@ -2819,9 +2858,9 @@ void App::ShowContextMenu(int x, int y)
     // 画像が未ロードのときは移動/コピーをグレーアウト (位置は File/View/Sort/ セパレータの後)
     if (m_currentIndex < 0 || m_files.empty())
     {
-        const int moveCopyStart = 5;  // 0=File 1=View 2=Sort 3=sep 4=Move 5=Copy
-        EnableMenuItem(hMenu, 4, MF_BYPOSITION | MF_GRAYED);
-        EnableMenuItem(hMenu, 5, MF_BYPOSITION | MF_GRAYED);
+        const int moveCopyStart = 4;  // 0=File 1=View 2=Sort 3=sep 4=Move 5=Copy
+        EnableMenuItem(hMenu, moveCopyStart,     MF_BYPOSITION | MF_GRAYED);
+        EnableMenuItem(hMenu, moveCopyStart + 1, MF_BYPOSITION | MF_GRAYED);
     }
 
     TrackPopupMenu(hMenu, TPM_RIGHTBUTTON, x, y, 0, m_hwnd, nullptr);

@@ -88,6 +88,8 @@ private:
     bool      m_mouseTracking   = false;    // TME_LEAVE (client) active
     bool      m_ncMouseTracking = false;    // TME_NONCLIENT|TME_LEAVE active
     int       m_hoveredTitleBtn = 0;        // 0=none 1=min 2=max 3=close
+    int       m_topHotZoneH     = 60;       // hot-zone height for top UI trigger (px)
+    int       m_bottomHotZoneH  = 60;       // hot-zone height for bottom UI trigger (px)
 
     //------------------------------------------------------------------------
     // Direct2D  (device-independent)
@@ -108,6 +110,13 @@ private:
     ID2D1HwndRenderTarget* m_pRT      = nullptr;
     ID2D1Bitmap*           m_pBitmap  = nullptr;
 
+    // Title bar overlay brushes (recreated from config colors on device loss)
+    ID2D1SolidColorBrush*  m_pTitleBgBrush         = nullptr;
+    ID2D1SolidColorBrush*  m_pTitleTextBrush        = nullptr;
+    ID2D1SolidColorBrush*  m_pTitleSymBrush         = nullptr;
+    ID2D1SolidColorBrush*  m_pTitleHovNormalBrush   = nullptr;
+    ID2D1SolidColorBrush*  m_pTitleHovCloseBrush    = nullptr;
+
     //------------------------------------------------------------------------
     // WIC
     //------------------------------------------------------------------------
@@ -119,6 +128,13 @@ private:
     std::wstring m_imagePath;      // currently displayed image path
     std::wstring m_configPath;     // absolute path to config.ini
     std::wstring m_errorMessage;   // set when decode fails; cleared on next load
+
+    // TitleBar / TrackBar config (read from [TitleBar] in config.ini)
+    int          m_titleBarH        = 30;          // title bar overlay height (px)
+    int          m_trackBarH        = 30;          // seek-bar overlay height (px)
+    std::wstring m_titleFontName;                  // title bar font family
+    DWORD        m_titleBgColorRgb  = 0x1E1E2E;   // title bar background RGB
+    DWORD        m_titleTextColorRgb= 0xCCCCCC;   // title bar text RGB
 
     //------------------------------------------------------------------------
     // Phase 4: decoder factory & pixel limit

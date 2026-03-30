@@ -80,6 +80,16 @@ private:
     HWND      m_hwndLabel    = nullptr;
 
     //------------------------------------------------------------------------
+    // Mouse-over UI visibility (overlay UI)
+    //------------------------------------------------------------------------
+    HMENU     m_hMenuBar        = nullptr;  // popup menu root (never attached via SetMenu)
+    bool      m_topUIVisible    = false;    // title bar shown
+    bool      m_bottomUIVisible = false;    // trackbar shown
+    bool      m_mouseTracking   = false;    // TME_LEAVE (client) active
+    bool      m_ncMouseTracking = false;    // TME_NONCLIENT|TME_LEAVE active
+    int       m_hoveredTitleBtn = 0;        // 0=none 1=min 2=max 3=close
+
+    //------------------------------------------------------------------------
     // Direct2D  (device-independent)
     //------------------------------------------------------------------------
     ID2D1Factory*          m_pFactory  = nullptr;
@@ -87,8 +97,10 @@ private:
     //------------------------------------------------------------------------
     // DirectWrite  (device-independent, for error message rendering)
     //------------------------------------------------------------------------
-    IDWriteFactory*        m_pDWrite      = nullptr;
-    IDWriteTextFormat*     m_pTextFormat  = nullptr;
+    IDWriteFactory*        m_pDWrite         = nullptr;
+    IDWriteTextFormat*     m_pTextFormat     = nullptr;  // error message (20pt, center)
+    IDWriteTextFormat*     m_pTitleFormat    = nullptr;  // title bar text (12pt, left)
+    IDWriteTextFormat*     m_pTitleBtnFormat = nullptr;  // title bar buttons (12pt, center)
 
     //------------------------------------------------------------------------
     // Direct2D  (device-dependent, recreated on device loss)
@@ -233,9 +245,14 @@ private:
     // Rendering / UI helpers
     //------------------------------------------------------------------------
     void        Render();
+    void        RenderTitleBar();
     void        UpdateTitle();
     void        UpdateTrackBar();
     D2D1_SIZE_U GetImageAreaSize() const;
+    void        SetTopUIVisible(bool visible);
+    void        SetBottomUIVisible(bool visible);
+    void        StartMouseTracking();
+    void        StartNcMouseTracking();
 
     //------------------------------------------------------------------------
     // Window layout (config.ini [Window])

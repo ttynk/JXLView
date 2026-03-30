@@ -41,6 +41,8 @@ namespace
     // Phase 3: seekbar layout constants ------------------------------------
     constexpr int  kTrackBarH   = 30;    // height of the seekbar strip (px)
     constexpr int  kLabelW      = 90;    // width of the "N/Total" label (px)
+    constexpr int  kHotZoneH    = 60;    // hot-zone height at top/bottom for UI trigger (px)
+    constexpr int  kTitleBtnW   = 46;    // title bar button width (px)
     constexpr UINT IDC_TRACKBAR = 2001;
     constexpr UINT IDC_LABEL    = 2002;
 
@@ -254,6 +256,8 @@ App::~App()
     ClearSlots();        // Phase 5: release slot bitmaps
     m_cache.Clear();     // Phase 6: release cached D2D bitmaps
     DiscardDeviceResources();
+    SafeRelease(m_pTitleBtnFormat);
+    SafeRelease(m_pTitleFormat);
     SafeRelease(m_pTextFormat);
     SafeRelease(m_pDWrite);
     SafeRelease(m_pFactory);
@@ -262,6 +266,11 @@ App::~App()
     {
         DestroyAcceleratorTable(m_hAccel);
         m_hAccel = nullptr;
+    }
+    if (m_hMenuBar)
+    {
+        DestroyMenu(m_hMenuBar);
+        m_hMenuBar = nullptr;
     }
     OleUninitialize();
 }
@@ -490,13 +499,16 @@ bool App::CreateMainWindow()
                 reinterpret_cast<UINT_PTR>(hSort),
                 L"\u30bd\u30fc\u30c8(&S)");
 
+    // メニューバーは m_hMenuBar に保存し、初期状態では非表示にする
+    m_hMenuBar = hMenuBar;
+
     m_hwnd = CreateWindowExW(
         0,
         kClassName,
         kWindowTitle,
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_CLIPCHILDREN,
         x, y, cx, cy,
-        nullptr, hMenuBar,
+        nullptr, nullptr,   // メニューバーは初期非表示
         m_hInst,
         this);   // passed as lpCreateParams; retrieved in WM_NCCREATE
 
@@ -507,21 +519,29 @@ bool App::CreateMainWindow()
     }
 
     DragAcceptFiles(m_hwnd, TRUE);
+
+    // DWM: 影・角丸を維持しつつ NC 領域を除去 (WM_NCCALCSIZE と連携)
+    {
+        MARGINS margins = { 0, 0, 0, 1 };
+        DwmExtendFrameIntoClientArea(m_hwnd, &margins);
+    }
+
     UpdateSortMenu();
     UpdateViewMenu();
 
     //-- Phase 3: seekbar (TrackBar) and position label at bottom ----------
+    //   オーバーレイ配置: WS_VISIBLE なし（マウスオーバーで表示）
     {
         RECT rcClient = {};
         GetClientRect(m_hwnd, &rcClient);
         const int fullW = rcClient.right;
         const int fullH = rcClient.bottom;
-        const int imgH  = fullH > kTrackBarH ? fullH - kTrackBarH : 0;
+        const int barY  = fullH > kTrackBarH ? fullH - kTrackBarH : 0;
 
         m_hwndTrackBar = CreateWindowExW(
             0, TRACKBAR_CLASSW, nullptr,
-            WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS | TBS_TOOLTIPS,
-            0, imgH, fullW - kLabelW, kTrackBarH,
+            WS_CHILD | TBS_HORZ | TBS_NOTICKS | TBS_TOOLTIPS,   // WS_VISIBLE なし
+            0, barY, fullW - kLabelW, kTrackBarH,
             m_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(IDC_TRACKBAR)), m_hInst, nullptr);
 
         // Subclass the trackbar so that clicking the channel jumps to exact position
@@ -530,8 +550,8 @@ bool App::CreateMainWindow()
 
         m_hwndLabel = CreateWindowExW(
             0, L"STATIC", L"0/0",
-            WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
-            fullW - kLabelW, imgH, kLabelW, kTrackBarH,
+            WS_CHILD | SS_CENTER | SS_CENTERIMAGE,               // WS_VISIBLE なし
+            fullW - kLabelW, barY, kLabelW, kTrackBarH,
             m_hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(IDC_LABEL)), m_hInst, nullptr);
     }
 
@@ -567,6 +587,37 @@ HRESULT App::InitD2D()
         m_pTextFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         m_pTextFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
+
+    // タイトルバー用テキストフォーマット (左揃え・垂直中央)
+    if (SUCCEEDED(hr))
+        hr = m_pDWrite->CreateTextFormat(
+            L"Segoe UI", nullptr,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            12.0f, L"ja-JP",
+            &m_pTitleFormat);
+    if (SUCCEEDED(hr))
+    {
+        m_pTitleFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        m_pTitleFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+
+    // タイトルバーボタン用テキストフォーマット (中央揃え)
+    if (SUCCEEDED(hr))
+        hr = m_pDWrite->CreateTextFormat(
+            L"Segoe UI", nullptr,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            12.0f, L"ja-JP",
+            &m_pTitleBtnFormat);
+    if (SUCCEEDED(hr))
+    {
+        m_pTitleBtnFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_pTitleBtnFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+
     return hr;
 }
 
@@ -775,6 +826,7 @@ void App::RenderSingleImage()
         }
     }
 
+    RenderTitleBar();   // タイトルバーオーバーレイ描画
     const HRESULT hr = m_pRT->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET)
     {
@@ -900,6 +952,7 @@ void App::RenderVerticalScroll()
         }
     }
 
+    RenderTitleBar();   // タイトルバーオーバーレイ描画
     const HRESULT hr = m_pRT->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET)
     {
@@ -944,7 +997,135 @@ void App::UpdateTitle()
 }
 
 //=============================================================================
-// SaveWindowLayout  →  config.ini  [Window]
+// SetTopUIVisible  –  タイトルバーの表示/非表示 (D2D オーバーレイ描画)
+//=============================================================================
+
+void App::SetTopUIVisible(bool visible)
+{
+    if (m_topUIVisible == visible) return;
+    m_topUIVisible = visible;
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+//=============================================================================
+// SetBottomUIVisible  –  シークバーの表示/非表示
+//=============================================================================
+
+void App::SetBottomUIVisible(bool visible)
+{
+    if (m_bottomUIVisible == visible) return;
+    m_bottomUIVisible = visible;
+    if (m_hwndTrackBar) ShowWindow(m_hwndTrackBar, visible ? SW_SHOW : SW_HIDE);
+    if (m_hwndLabel)    ShowWindow(m_hwndLabel,    visible ? SW_SHOW : SW_HIDE);
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+//=============================================================================
+// StartMouseTracking  –  WM_MOUSELEAVE 通知を一度だけ要求する
+//=============================================================================
+
+void App::StartMouseTracking()
+{
+    if (!m_mouseTracking)
+    {
+        TRACKMOUSEEVENT tme = {};
+        tme.cbSize    = sizeof(tme);
+        tme.dwFlags   = TME_LEAVE;
+        tme.hwndTrack = m_hwnd;
+        if (TrackMouseEvent(&tme))
+            m_mouseTracking = true;
+    }
+}
+
+//=============================================================================
+// StartNcMouseTracking  –  WM_NCMOUSELEAVE 通知を一度だけ要求する
+//=============================================================================
+
+void App::StartNcMouseTracking()
+{
+    if (!m_ncMouseTracking)
+    {
+        TRACKMOUSEEVENT tme = {};
+        tme.cbSize    = sizeof(tme);
+        tme.dwFlags   = TME_NONCLIENT | TME_LEAVE;
+        tme.hwndTrack = m_hwnd;
+        if (TrackMouseEvent(&tme))
+            m_ncMouseTracking = true;
+    }
+}
+
+//=============================================================================
+// RenderTitleBar  –  D2D \u3067\u30ab\u30b9\u30bf\u30e0\u30bf\u30a4\u30c8\u30eb\u30d0\u30fc\u3092\u63cf\u753b (\u30aa\u30fc\u30d0\u30fc\u30ec\u30a4)
+//=============================================================================
+
+void App::RenderTitleBar()
+{
+    if (!m_topUIVisible || !m_pRT || !m_pTitleFormat || !m_pTitleBtnFormat) return;
+
+    const D2D1_SIZE_F sz = m_pRT->GetSize();
+    const float w  = sz.width;
+    const float bh = static_cast<float>(kTrackBarH);
+    const float bw = static_cast<float>(kTitleBtnW);
+
+    // \u80cc\u666f\u77e9\u5f62
+    {
+        ID2D1SolidColorBrush* pBg = nullptr;
+        if (SUCCEEDED(m_pRT->CreateSolidColorBrush(D2D1::ColorF(0x1E1E2E), &pBg)))
+        {
+            m_pRT->FillRectangle(D2D1::RectF(0, 0, w, bh), pBg);
+            SafeRelease(pBg);
+        }
+    }
+
+    // \u30bf\u30a4\u30c8\u30eb\u30c6\u30ad\u30b9\u30c8
+    {
+        wchar_t title[512] = {};
+        GetWindowTextW(m_hwnd, title, _countof(title));
+        ID2D1SolidColorBrush* pText = nullptr;
+        if (SUCCEEDED(m_pRT->CreateSolidColorBrush(D2D1::ColorF(0xCCCCCC), &pText)))
+        {
+            m_pRT->DrawTextW(title, static_cast<UINT32>(wcslen(title)),
+                m_pTitleFormat,
+                D2D1::RectF(8.0f, 0, w - bw * 3.0f, bh), pText);
+            SafeRelease(pText);
+        }
+    }
+
+    // \u30a6\u30a3\u30f3\u30c9\u30a6\u30dc\u30bf\u30f3: [_] [\u25a1/\u274f] [\u00d7]
+    struct BtnDef { float x; int id; const wchar_t* sym; DWORD hoverRGB; };
+    const BtnDef btns[] = {
+        { w - bw * 3, 1, L"\u2014",  0x3A3A3A },  // \u6700\u5c0f\u5316: \u2014
+        { w - bw * 2, 2, IsZoomed(m_hwnd) ? L"\u274f" : L"\u25a1", 0x3A3A3A }, // \u6700\u5927\u5316/\u5fa9\u5143
+        { w - bw,     3, L"\u00d7",  0xC42B1C },  // \u9589\u3058\u308b: \u00d7
+    };
+
+    for (const auto& btn : btns)
+    {
+        if (m_hoveredTitleBtn == btn.id)
+        {
+            const float r = static_cast<float>((btn.hoverRGB >> 16) & 0xFF) / 255.0f;
+            const float g = static_cast<float>((btn.hoverRGB >>  8) & 0xFF) / 255.0f;
+            const float b = static_cast<float>( btn.hoverRGB        & 0xFF) / 255.0f;
+            ID2D1SolidColorBrush* pHov = nullptr;
+            if (SUCCEEDED(m_pRT->CreateSolidColorBrush(D2D1::ColorF(r, g, b), &pHov)))
+            {
+                m_pRT->FillRectangle(D2D1::RectF(btn.x, 0, btn.x + bw, bh), pHov);
+                SafeRelease(pHov);
+            }
+        }
+        ID2D1SolidColorBrush* pSym = nullptr;
+        if (SUCCEEDED(m_pRT->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &pSym)))
+        {
+            m_pRT->DrawTextW(btn.sym, static_cast<UINT32>(wcslen(btn.sym)),
+                m_pTitleBtnFormat,
+                D2D1::RectF(btn.x, 0, btn.x + bw, bh), pSym);
+            SafeRelease(pSym);
+        }
+    }
+}
+
+//=============================================================================
+// SaveWindowLayout  \u2192  config.ini  [Window]
 //=============================================================================
 
 void App::SaveWindowLayout() const
@@ -1058,17 +1239,19 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         {
             const UINT fullW = LOWORD(lParam);
             const UINT fullH = HIWORD(lParam);
-            const UINT imgH  = fullH > static_cast<UINT>(kTrackBarH)
-                               ? fullH - static_cast<UINT>(kTrackBarH) : 1u;
-            m_pRT->Resize(D2D1::SizeU(fullW, imgH));
+            const UINT rtH   = fullH > 0 ? fullH : 1u;  // オーバーレイ: RT は全高さ
+            m_pRT->Resize(D2D1::SizeU(fullW, rtH));
+            // シークバーは下端にオーバーレイ配置
+            const int barY = static_cast<int>(fullH) > kTrackBarH
+                             ? static_cast<int>(fullH) - kTrackBarH : 0;
             if (m_hwndTrackBar)
                 SetWindowPos(m_hwndTrackBar, nullptr,
-                    0, static_cast<int>(imgH),
+                    0, barY,
                     static_cast<int>(fullW) - kLabelW, kTrackBarH,
                     SWP_NOZORDER | SWP_NOACTIVATE);
             if (m_hwndLabel)
                 SetWindowPos(m_hwndLabel, nullptr,
-                    static_cast<int>(fullW) - kLabelW, static_cast<int>(imgH),
+                    static_cast<int>(fullW) - kLabelW, barY,
                     kLabelW, kTrackBarH,
                     SWP_NOZORDER | SWP_NOACTIVATE);
             // Phase 5: clamp scroll position after resize
@@ -1082,6 +1265,72 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         // Prevent the system from painting any background; Direct2D
         // fills the entire client area every frame.
         return 1;
+
+    case WM_NCCALCSIZE:
+        // NC 領域を全消去してクライアント領域をウィンドウ全体に広げる  (カスタムタイトルバー実現)
+        if (wParam == TRUE)
+        {
+            if (IsZoomed(m_hwnd))
+            {
+                // 最大化時: Windows がウィンドウをアクティブモニターのワークエリア外に拡大するので
+                // フレーム分だけ内側に正しい大きさに調整する
+                auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+                const int bw = GetSystemMetrics(SM_CXSIZEFRAME)
+                             + GetSystemMetrics(SM_CXPADDEDBORDER);
+                const int bh = GetSystemMetrics(SM_CYSIZEFRAME)
+                             + GetSystemMetrics(SM_CXPADDEDBORDER);
+                params->rgrc[0].left   += bw;
+                params->rgrc[0].right  -= bw;
+                params->rgrc[0].top    += bh;
+                params->rgrc[0].bottom -= bh;
+            }
+            return 0;
+        }
+        return DefWindowProcW(m_hwnd, msg, wParam, lParam);
+
+    case WM_NCHITTEST:
+    {
+        // DefWindowProc に頑らず、リサイズ境界・タイトルバー・クライアントを手動判定
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        RECT wr;
+        GetWindowRect(m_hwnd, &wr);
+
+        // リサイズ境界幅 (SM_CXSIZEFRAME + SM_CXPADDEDBORDER, 最低 4px)
+        const int bw = std::max(4,
+            GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER));
+
+        const bool onLeft   = pt.x <  wr.left   + bw;
+        const bool onRight  = pt.x >= wr.right  - bw;
+        const bool onTop    = pt.y <  wr.top    + bw;
+        const bool onBottom = pt.y >= wr.bottom - bw;
+
+        if (onTop    && onLeft)  return HTTOPLEFT;
+        if (onTop    && onRight) return HTTOPRIGHT;
+        if (onBottom && onLeft)  return HTBOTTOMLEFT;
+        if (onBottom && onRight) return HTBOTTOMRIGHT;
+        if (onTop)               return HTTOP;
+        if (onBottom)            return HTBOTTOM;
+        if (onLeft)              return HTLEFT;
+        if (onRight)             return HTRIGHT;
+
+        // タイトルバー領域 (表示中のみ)
+        if (m_topUIVisible)
+        {
+            POINT cpt = pt;
+            ScreenToClient(m_hwnd, &cpt);
+            if (cpt.y < kTrackBarH)
+            {
+                RECT crc;
+                GetClientRect(m_hwnd, &crc);
+                const int r = crc.right;
+                if (cpt.x >= r - kTitleBtnW)       return HTCLOSE;
+                if (cpt.x >= r - kTitleBtnW * 2)   return HTMAXBUTTON;
+                if (cpt.x >= r - kTitleBtnW * 3)   return HTMINBUTTON;
+                return HTCAPTION;
+            }
+        }
+        return HTCLIENT;
+    }
 
     case WM_DISPLAYCHANGE:
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -1326,7 +1575,85 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             }
             return 0;
         }
+        {
+            // ホットゾーン判定: 上端 / 下端のみ UI 表示
+            RECT crc = {};
+            GetClientRect(m_hwnd, &crc);
+            const int my = GET_Y_LPARAM(lParam);
+            SetTopUIVisible(my < kHotZoneH);
+            SetBottomUIVisible(my > crc.bottom - kHotZoneH);
+            StartMouseTracking();
+        }
         return DefWindowProcW(m_hwnd, msg, wParam, lParam);
+
+    case WM_NCMOUSEMOVE:
+        {
+            // 非クライアント領域 (HTCAPTION 等) でのマウス移動: ホットゾーンとボタンホバーを更新
+            POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ScreenToClient(m_hwnd, &pt);
+            RECT crc = {};
+            GetClientRect(m_hwnd, &crc);
+            SetTopUIVisible(pt.y < kHotZoneH);
+            SetBottomUIVisible(pt.y > crc.bottom - kHotZoneH);
+
+            // ボタンホバー状態を更新
+            int newHover = 0;
+            if (m_topUIVisible)
+            {
+                if      (wParam == HTCLOSE)      newHover = 3;
+                else if (wParam == HTMAXBUTTON)  newHover = 2;
+                else if (wParam == HTMINBUTTON)  newHover = 1;
+            }
+            if (newHover != m_hoveredTitleBtn)
+            {
+                m_hoveredTitleBtn = newHover;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            StartNcMouseTracking();
+        }
+        return DefWindowProcW(m_hwnd, msg, wParam, lParam);
+
+    case WM_MOUSELEAVE:
+        m_mouseTracking = false;
+        {
+            // WM_MOUSELEAVE は NC 領域への移動でも発火するため
+            // カーソルがウィンドウ内にあるかどうかで判断する
+            POINT pt; GetCursorPos(&pt);
+            RECT wr;  GetWindowRect(m_hwnd, &wr);
+            if (!PtInRect(&wr, pt))
+            {
+                SetTopUIVisible(false);
+                SetBottomUIVisible(false);
+                if (m_hoveredTitleBtn != 0)
+                {
+                    m_hoveredTitleBtn = 0;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+            }
+        }
+        return 0;
+
+    case WM_NCMOUSELEAVE:
+        m_ncMouseTracking = false;
+        {
+            POINT pt; GetCursorPos(&pt);
+            RECT wr;  GetWindowRect(m_hwnd, &wr);
+            if (!PtInRect(&wr, pt))
+            {
+                SetTopUIVisible(false);
+                SetBottomUIVisible(false);
+            }
+            if (m_hoveredTitleBtn != 0)
+            {
+                m_hoveredTitleBtn = 0;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+        }
+        return 0;
+
+    case WM_ACTIVATE:
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return 0;
 
     case WM_LBUTTONUP:
         if (m_dragPending)
@@ -1792,10 +2119,9 @@ D2D1_SIZE_U App::GetImageAreaSize() const
     GetClientRect(m_hwnd, &rc);
     const UINT fullW = static_cast<UINT>(rc.right  - rc.left);
     const UINT fullH = static_cast<UINT>(rc.bottom - rc.top);
-    // Guarantee at least 1 pixel in each dimension to avoid D2D errors
-    const UINT w     = fullW > 0 ? fullW : 1u;
-    const UINT h     = fullH > static_cast<UINT>(kTrackBarH)
-                       ? fullH - static_cast<UINT>(kTrackBarH) : 1u;
+    // オーバーレイ方式: D2D RT はクライアント全体を使用（シークバーは重ねて表示）
+    const UINT w = fullW > 0 ? fullW : 1u;
+    const UINT h = fullH > 0 ? fullH : 1u;
     return D2D1::SizeU(w, h);
 }
 
@@ -2367,7 +2693,74 @@ void App::ShowContextMenu(int x, int y)
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
 
-    // 移動先サブメニュー
+    // ── ファイルメニュー ─────────────────────────────────────────────
+    HMENU hFile = CreatePopupMenu();
+    if (hFile)
+    {
+        AppendMenuW(hFile, MF_STRING, IDM_FILE_OPEN_FOLDER,
+            L"\u30d5\u30a9\u30eb\u30c0\u3092\u958b\u304f(&O)\tCtrl+O");
+        AppendMenuW(hFile, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hFile, MF_STRING, IDM_FILE_EXIT, L"\u7d42\u4e86(&X)");
+        AppendMenuW(hMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(hFile),
+            L"\u30d5\u30a1\u30a4\u30eb(&F)");
+    }
+
+    // ── 表示メニュー ─────────────────────────────────────────────────
+    HMENU hView = CreatePopupMenu();
+    if (hView)
+    {
+        AppendMenuW(hView,
+            MF_STRING | (m_viewMode == ViewMode::SingleImage   ? MF_CHECKED : 0),
+            IDM_VIEW_SINGLE,   L"1\u679a\u8868\u793a(&S)");
+        AppendMenuW(hView,
+            MF_STRING | (m_viewMode == ViewMode::VerticalScroll ? MF_CHECKED : 0),
+            IDM_VIEW_VSCROLL,  L"\u7e26\u30b9\u30af\u30ed\u30fc\u30eb(&V)");
+        AppendMenuW(hView, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hView,
+            MF_STRING | (m_singleScaleMode == SingleScaleMode::FitWindow       ? MF_CHECKED : 0),
+            IDM_VIEW_SINGLE_FIT_WINDOW,
+            L"\u30a6\u30a3\u30f3\u30c9\u30a6\u306b\u5408\u308f\u305b\u308b(&W)");
+        AppendMenuW(hView,
+            MF_STRING | (m_singleScaleMode == SingleScaleMode::FitWindowShrink ? MF_CHECKED : 0),
+            IDM_VIEW_SINGLE_FIT_WINDOW_SHRINK,
+            L"\u30a6\u30a3\u30f3\u30c9\u30a6\u306b\u5408\u308f\u305b\u308b\uff08\u7e2e\u5c0f\u306e\u307f\uff09(&R)");
+        AppendMenuW(hView, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hView,
+            MF_STRING | (m_vScrollScaleMode == VScrollScaleMode::FitWidth       ? MF_CHECKED : 0),
+            IDM_VIEW_VSCROLL_FIT_WIDTH,
+            L"\u6a2a\u5e45\u306b\u5408\u308f\u305b\u308b(&F)");
+        AppendMenuW(hView,
+            MF_STRING | (m_vScrollScaleMode == VScrollScaleMode::FitWidthShrink ? MF_CHECKED : 0),
+            IDM_VIEW_VSCROLL_FIT_WIDTH_SHRINK,
+            L"\u6a2a\u5e45\u306b\u5408\u308f\u305b\u308b\uff08\u7e2e\u5c0f\u306e\u307f\uff09(&G)");
+        AppendMenuW(hMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(hView),
+            L"\u8868\u793a(&V)");
+    }
+
+    // ── ソートメニュー ───────────────────────────────────────────────
+    HMENU hSort = CreatePopupMenu();
+    if (hSort)
+    {
+        AppendMenuW(hSort,
+            MF_STRING | (m_sortMode == SortMode::NameAsc  ? MF_CHECKED : 0),
+            IDM_SORT_NAME_ASC,  L"\u30d5\u30a1\u30a4\u30eb\u540d \u6607\u9806(&1)");
+        AppendMenuW(hSort,
+            MF_STRING | (m_sortMode == SortMode::NameDesc ? MF_CHECKED : 0),
+            IDM_SORT_NAME_DESC, L"\u30d5\u30a1\u30a4\u30eb\u540d \u964d\u9806(&2)");
+        AppendMenuW(hSort, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hSort,
+            MF_STRING | (m_sortMode == SortMode::DateAsc  ? MF_CHECKED : 0),
+            IDM_SORT_DATE_ASC,  L"\u4f5c\u6210\u65e5\u6642 \u6607\u9806(&3)");
+        AppendMenuW(hSort,
+            MF_STRING | (m_sortMode == SortMode::DateDesc ? MF_CHECKED : 0),
+            IDM_SORT_DATE_DESC, L"\u4f5c\u6210\u65e5\u6642 \u964d\u9806(&4)");
+        AppendMenuW(hMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(hSort),
+            L"\u30bd\u30fc\u30c8(&S)");
+    }
+
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+
+    // ── 移動先サブメニュー ────────────────────────────────────────────
     HMENU hMove = CreatePopupMenu();
     if (hMove)
     {
@@ -2395,7 +2788,7 @@ void App::ShowContextMenu(int x, int y)
             L"\u79fb\u52d5\u5148(&M)");
     }
 
-    // コピー先サブメニュー
+    // ── コピー先サブメニュー ──────────────────────────────────────────
     HMENU hCopy = CreatePopupMenu();
     if (hCopy)
     {
@@ -2423,13 +2816,14 @@ void App::ShowContextMenu(int x, int y)
             L"\u30b3\u30d4\u30fc\u5148(&C)");
     }
 
-    // 画像が未ロードのときはサブメニュー全体をグレーアウト
+    // 画像が未ロードのときは移動/コピーをグレーアウト (位置は File/View/Sort/ セパレータの後)
     if (m_currentIndex < 0 || m_files.empty())
     {
-        EnableMenuItem(hMenu, 0, MF_BYPOSITION | MF_GRAYED);
-        EnableMenuItem(hMenu, 1, MF_BYPOSITION | MF_GRAYED);
+        const int moveCopyStart = 5;  // 0=File 1=View 2=Sort 3=sep 4=Move 5=Copy
+        EnableMenuItem(hMenu, 4, MF_BYPOSITION | MF_GRAYED);
+        EnableMenuItem(hMenu, 5, MF_BYPOSITION | MF_GRAYED);
     }
 
     TrackPopupMenu(hMenu, TPM_RIGHTBUTTON, x, y, 0, m_hwnd, nullptr);
-    DestroyMenu(hMenu);   // 子メニュー (hMove, hCopy) も再帰的に破棄
+    DestroyMenu(hMenu);   // 子メニュー (hFile, hView, hSort, hMove, hCopy) も再帰的に破棄
 }

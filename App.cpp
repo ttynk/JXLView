@@ -49,6 +49,24 @@ namespace
         HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
         UINT_PTR /*uIdSubclass*/, DWORD_PTR /*dwRefData*/)
     {
+        if (msg == WM_NCHITTEST)
+        {
+            // マウスが親ウィンドウの下端リサイズ境界内にあれば HTTRANSPARENT を返し
+            // 親の WM_NCHITTEST にヒット判定を委譲する（下端リサイズを有効化）
+            HWND hwndParent = GetParent(hwnd);
+            if (hwndParent)
+            {
+                POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+                RECT wr = {};
+                GetWindowRect(hwndParent, &wr);
+                const UINT dpi = GetDpiForWindow(hwndParent);
+                const int  bw  = std::max(4,
+                    GetSystemMetricsForDpi(SM_CYSIZEFRAME,    dpi) +
+                    GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi));
+                if (pt.y >= wr.bottom - bw)
+                    return HTTRANSPARENT;
+            }
+        }
         if (msg == WM_LBUTTONDOWN)
         {
             int mouseX = (short)LOWORD(lParam);
@@ -554,7 +572,8 @@ bool App::CreateMainWindow()
         0,
         kClassName,
         kWindowTitle,
-        WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_CLIPCHILDREN,
+        WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_CLIPCHILDREN |
+        WS_CAPTION | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
         x, y, cx, cy,
         nullptr, nullptr,   // メニューバーは初期非表示
         m_hInst,
@@ -1386,14 +1405,19 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         {
             POINT cpt = pt;
             ScreenToClient(m_hwnd, &cpt);
-            if (cpt.y < m_titleBarH)
+            // D2D は kTitleBtnW / m_titleBarH を DIP として描画するため
+            // NCHITTEST の物理ピクセル境界も DPI 比で換算する
+            const UINT dpi        = GetDpiForWindow(m_hwnd);
+            const int  bwPhys     = MulDiv(kTitleBtnW,  (int)dpi, 96);
+            const int  titleHPhys = MulDiv(m_titleBarH, (int)dpi, 96);
+            if (cpt.y < titleHPhys)
             {
                 RECT crc;
                 GetClientRect(m_hwnd, &crc);
                 const int r = crc.right;
-                if (cpt.x >= r - kTitleBtnW)       return HTCLOSE;
-                if (cpt.x >= r - kTitleBtnW * 2)   return HTMAXBUTTON;
-                if (cpt.x >= r - kTitleBtnW * 3)   return HTMINBUTTON;
+                if (cpt.x >= r - bwPhys)       return HTCLOSE;
+                if (cpt.x >= r - bwPhys * 2)   return HTMAXBUTTON;
+                if (cpt.x >= r - bwPhys * 3)   return HTMINBUTTON;
                 return HTCAPTION;
             }
         }
@@ -1718,6 +1742,58 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             }
         }
         return 0;
+
+    case WM_NCLBUTTONDOWN:
+        // 最小化・最大化ボタンを明示的に処理（WS_MINIMIZEBOX / WS_MAXIMIZEBOX が必要）
+        if (wParam == HTMINBUTTON)
+        {
+            ShowWindow(m_hwnd, SW_MINIMIZE);
+            return 0;
+        }
+        if (wParam == HTMAXBUTTON)
+        {
+            ShowWindow(m_hwnd, IsZoomed(m_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+            return 0;
+        }
+        return DefWindowProcW(m_hwnd, msg, wParam, lParam);
+
+    case WM_GETTITLEBARINFOEX:
+    {
+        // Win11 スナップレイアウト: タイトルバーボタン位置を通知
+        auto* ptbi = reinterpret_cast<TITLEBARINFOEX*>(lParam);
+        if (ptbi && ptbi->cbSize >= sizeof(TITLEBARINFOEX))
+        {
+            RECT wr = {};
+            GetWindowRect(m_hwnd, &wr);
+            const UINT dpi   = GetDpiForWindow(m_hwnd);
+            const int bwPhys = MulDiv(kTitleBtnW,  (int)dpi, 96);
+            const int thPhys = MulDiv(m_titleBarH, (int)dpi, 96);
+
+            for (int i = 0; i < 6; ++i)
+            {
+                ptbi->rgrect[i] = {};
+                ptbi->rgstate[i] = STATE_SYSTEM_UNAVAILABLE;
+            }
+            ptbi->rcTitleBar = { wr.left, wr.top,
+                                 wr.right - bwPhys * 3, wr.top + thPhys };
+
+            // 最小化ボタン (index 2)
+            ptbi->rgrect[2]  = { wr.right - bwPhys * 3, wr.top,
+                                 wr.right - bwPhys * 2, wr.top + thPhys };
+            ptbi->rgstate[2] = 0;
+
+            // 最大化ボタン (index 3)
+            ptbi->rgrect[3]  = { wr.right - bwPhys * 2, wr.top,
+                                 wr.right - bwPhys,     wr.top + thPhys };
+            ptbi->rgstate[3] = IsZoomed(m_hwnd) ? STATE_SYSTEM_PRESSED : 0;
+
+            // 閉じるボタン (index 5)
+            ptbi->rgrect[5]  = { wr.right - bwPhys, wr.top,
+                                 wr.right,           wr.top + thPhys };
+            ptbi->rgstate[5] = 0;
+        }
+        return 0;
+    }
 
     case WM_ACTIVATE:
         InvalidateRect(m_hwnd, nullptr, FALSE);

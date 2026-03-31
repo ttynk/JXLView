@@ -593,6 +593,11 @@ bool App::CreateMainWindow()
         DwmExtendFrameIntoClientArea(m_hwnd, &margins);
     }
 
+    // WS_CAPTION 追加後に起動直後のシステム描画タイトルバーが表示されないよう
+    // WM_NCCALCSIZE を即座に再実行させて NC 領域を除去する
+    SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
     UpdateSortMenu();
     UpdateViewMenu();
 

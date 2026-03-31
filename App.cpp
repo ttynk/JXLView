@@ -1,5 +1,8 @@
 #include "pch.h"
 #include "App.h"
+#include "SettingsDlg.h"
+#include <commdlg.h>
+#include <prsht.h>
 
 namespace
 {
@@ -11,6 +14,7 @@ namespace
     // Menu command IDs -------------------------------------------------------
     constexpr UINT IDM_FILE_OPEN_FOLDER = 1001;
     constexpr UINT IDM_FILE_EXIT        = 1002;
+    constexpr UINT IDM_FILE_SETTINGS    = 1003;  // Phase 8: 設定ダイアログ
     constexpr UINT IDM_SORT_NAME_ASC    = 1010;
     constexpr UINT IDM_SORT_NAME_DESC   = 1011;
     constexpr UINT IDM_SORT_DATE_ASC    = 1012;
@@ -324,6 +328,82 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     //-- Phase 7: Move / Copy destination paths ------------------------------
     LoadFileOperationPaths();
 
+    //-- Phase 8: Background color / checker --------------------------------
+    {
+        wchar_t buf[64] = {};
+        GetPrivateProfileStringW(L"View", L"BackgroundType",
+            L"solid", buf, _countof(buf), m_configPath.c_str());
+        m_bgType = (_wcsicmp(buf, L"checker") == 0) ? 1 : 0;
+
+        auto readHexView = [&](const wchar_t* key, DWORD def) -> DWORD
+        {
+            wchar_t b[16] = {};
+            GetPrivateProfileStringW(L"View", key, L"", b, _countof(b),
+                m_configPath.c_str());
+            if (b[0] != L'\0')
+            {
+                const wchar_t* p =
+                    (b[0]==L'0' && (b[1]==L'x'||b[1]==L'X')) ? b+2 : b;
+                wchar_t* end = nullptr;
+                const DWORD v = static_cast<DWORD>(wcstoul(p, &end, 16));
+                if (end != p) return v;
+            }
+            return def;
+        };
+        m_bgColorRgb    = readHexView(L"BackgroundColor", 0x1A1A1A);
+        m_checkerColorA = readHexView(L"CheckerColorA",   0x808080);
+        m_checkerColorB = readHexView(L"CheckerColorB",   0x606060);
+    }
+
+    //-- Phase 8: ViewMode restore ------------------------------------------
+    {
+        wchar_t buf[64] = {};
+        GetPrivateProfileStringW(L"View", L"ViewMode",
+            L"single_image", buf, _countof(buf), m_configPath.c_str());
+        m_viewMode = (_wcsicmp(buf, L"vertical_scroll") == 0)
+            ? ViewMode::VerticalScroll : ViewMode::SingleImage;
+    }
+
+    //-- Phase 8: Key bindings ----------------------------------------------
+    {
+        wchar_t buf[64] = {};
+        GetPrivateProfileStringW(L"Navigation", L"Key_Next",
+            L"VK_RIGHT", buf, _countof(buf), m_configPath.c_str());
+        m_keyNext = ParseVirtualKey(buf);
+        if (m_keyNext == 0) m_keyNext = VK_RIGHT;
+
+        GetPrivateProfileStringW(L"Navigation", L"Key_Prev",
+            L"VK_LEFT", buf, _countof(buf), m_configPath.c_str());
+        m_keyPrev = ParseVirtualKey(buf);
+        if (m_keyPrev == 0) m_keyPrev = VK_LEFT;
+
+        GetPrivateProfileStringW(L"Navigation", L"Key_ToggleView",
+            L"V", buf, _countof(buf), m_configPath.c_str());
+        m_keyToggleView = ParseVirtualKey(buf);
+        if (m_keyToggleView == 0) m_keyToggleView = static_cast<UINT>('V');
+
+        m_keyPageScrollPct = GetPrivateProfileIntW(
+            L"Navigation", L"KeyPageScrollPct", 50, m_configPath.c_str());
+        if (m_keyPageScrollPct < 1 || m_keyPageScrollPct > 100)
+            m_keyPageScrollPct = 50;
+    }
+
+    //-- Phase 8: SubfolderDepth (cached member) ----------------------------
+    m_subfolderDepth = GetPrivateProfileIntW(
+        L"Folder", L"SubfolderDepth", 0, m_configPath.c_str());
+    m_subfolderDepth = std::max(0, std::min(10, m_subfolderDepth));
+
+    //-- Phase 8: Default sort ----------------------------------------------
+    {
+        wchar_t buf[64] = {};
+        GetPrivateProfileStringW(L"Folder", L"DefaultSort",
+            L"name_asc", buf, _countof(buf), m_configPath.c_str());
+        if      (_wcsicmp(buf, L"name_desc") == 0) m_sortMode = SortMode::NameDesc;
+        else if (_wcsicmp(buf, L"date_asc")  == 0) m_sortMode = SortMode::DateAsc;
+        else if (_wcsicmp(buf, L"date_desc") == 0) m_sortMode = SortMode::DateDesc;
+        else                                        m_sortMode = SortMode::NameAsc;
+    }
+
     //-- Scale modes from config.ini [View] ----------------------------------
     {
         wchar_t buf[64] = {};
@@ -468,8 +548,12 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
     if (!cmdPath.empty())
         OpenPath(cmdPath);
 
-    //-- Show the window (triggers first WM_PAINT with resources ready) -----
-    ShowWindow(m_hwnd, nCmdShow);
+    //-- Show the window (restore maximized state if saved) -----------------
+    {
+        const int savedMax = GetPrivateProfileIntW(
+            L"Window", L"Maximized", 0, m_configPath.c_str());
+        ShowWindow(m_hwnd, savedMax ? SW_SHOWMAXIMIZED : nCmdShow);
+    }
     UpdateWindow(m_hwnd);
     return true;
 }
@@ -526,6 +610,9 @@ bool App::CreateMainWindow()
 
     AppendMenuW(hFile, MF_STRING,    IDM_FILE_OPEN_FOLDER,
                 L"\u30d5\u30a9\u30eb\u30c0\u3092\u958b\u304f(&O)\tCtrl+O");
+    AppendMenuW(hFile, MF_SEPARATOR, 0,                   nullptr);
+    AppendMenuW(hFile, MF_STRING,    IDM_FILE_SETTINGS,
+                L"\u8a2d\u5b9a(&E)...\tCtrl+,");
     AppendMenuW(hFile, MF_SEPARATOR, 0,                   nullptr);
     AppendMenuW(hFile, MF_STRING,    IDM_FILE_EXIT,
                 L"\u7d42\u4e86(&X)");
@@ -756,6 +843,10 @@ HRESULT App::CreateDeviceResources()
         (void)m_pRT->CreateSolidColorBrush(D2D1::ColorF(0xC42B1C),             &m_pTitleHovCloseBrush);
     }
 
+    // Phase 8: checker brush (non-fatal)
+    if (SUCCEEDED(hr))
+        (void)CreateCheckerBrush();
+
     return hr;
 }
 
@@ -778,7 +869,149 @@ void App::DiscardDeviceResources()
     SafeRelease(m_pTitleSymBrush);
     SafeRelease(m_pTitleHovNormalBrush);
     SafeRelease(m_pTitleHovCloseBrush);
+    SafeRelease(m_pCheckerBrush);   // Phase 8
     SafeRelease(m_pRT);
+}
+
+//=============================================================================
+// CreateCheckerBrush  – Phase 8: 16×16 チェッカーパターンの BitmapBrush を生成
+//=============================================================================
+
+HRESULT App::CreateCheckerBrush()
+{
+    if (!m_pRT) return E_FAIL;
+    SafeRelease(m_pCheckerBrush);
+
+    // 16×16 の互換 RT に 2 色の 8×8 正方形を 4 つ描画
+    ID2D1BitmapRenderTarget* pTileRT = nullptr;
+    HRESULT hr = m_pRT->CreateCompatibleRenderTarget(
+        D2D1::SizeF(16.0f, 16.0f),
+        D2D1::SizeU(16, 16),
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+        D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+        &pTileRT);
+    if (FAILED(hr)) return hr;
+
+    ID2D1SolidColorBrush* pBrA = nullptr;
+    ID2D1SolidColorBrush* pBrB = nullptr;
+    hr = pTileRT->CreateSolidColorBrush(D2D1::ColorF(m_checkerColorA), &pBrA);
+    if (SUCCEEDED(hr))
+        hr = pTileRT->CreateSolidColorBrush(D2D1::ColorF(m_checkerColorB), &pBrB);
+
+    if (SUCCEEDED(hr))
+    {
+        pTileRT->BeginDraw();
+        pTileRT->FillRectangle(D2D1::RectF( 0.f,  0.f, 8.f, 8.f), pBrA); // 左上
+        pTileRT->FillRectangle(D2D1::RectF( 8.f,  8.f,16.f,16.f), pBrA); // 右下
+        pTileRT->FillRectangle(D2D1::RectF( 8.f,  0.f,16.f, 8.f), pBrB); // 右上
+        pTileRT->FillRectangle(D2D1::RectF( 0.f,  8.f, 8.f,16.f), pBrB); // 左下
+        hr = pTileRT->EndDraw();
+    }
+    SafeRelease(pBrA);
+    SafeRelease(pBrB);
+
+    if (SUCCEEDED(hr))
+    {
+        ID2D1Bitmap* pTileBmp = nullptr;
+        hr = pTileRT->GetBitmap(&pTileBmp);
+        if (SUCCEEDED(hr))
+        {
+            D2D1_BITMAP_BRUSH_PROPERTIES bbp;
+            bbp.extendModeX = D2D1_EXTEND_MODE_WRAP;
+            bbp.extendModeY = D2D1_EXTEND_MODE_WRAP;
+            bbp.interpolationMode = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+            hr = m_pRT->CreateBitmapBrush(pTileBmp, bbp, &m_pCheckerBrush);
+            SafeRelease(pTileBmp);
+        }
+    }
+    SafeRelease(pTileRT);
+    return hr;
+}
+
+//=============================================================================
+// ParseVirtualKey / FormatVirtualKey  – Phase 8 (App:: 静的版; SettingsDlg の関数に委譲)
+//=============================================================================
+
+UINT App::ParseVirtualKey(const wchar_t* name)
+{
+    return ::ParseVirtualKey(name);
+}
+
+std::wstring App::FormatVirtualKey(UINT vk)
+{
+    return ::FormatVirtualKey(vk);
+}
+
+//=============================================================================
+// ShowSettingsDialog  – Phase 8: 設定プロパティシートを開いて変更を適用
+//=============================================================================
+
+void App::ShowSettingsDialog()
+{
+    SettingsData data;
+    // 現在の設定をコピー
+    data.viewMode          = m_viewMode;
+    data.singleScaleMode   = m_singleScaleMode;
+    data.vScrollScaleMode  = m_vScrollScaleMode;
+    data.bgType            = m_bgType;
+    data.bgColorRgb        = m_bgColorRgb;
+    data.checkerColorA     = m_checkerColorA;
+    data.checkerColorB     = m_checkerColorB;
+    data.gapPx             = m_gapPx;
+    data.wheelScrollPx     = m_wheelScrollPx;
+    data.keyPageScrollPct  = m_keyPageScrollPct;
+    data.keyNext           = m_keyNext;
+    data.keyPrev           = m_keyPrev;
+    data.keyToggleView     = m_keyToggleView;
+    data.prefetchCount     = m_prefetchCount;
+    data.threadCount       = m_threadCount;
+    data.cacheLimitMB      = m_cacheLimitMB;
+    data.subfolderDepth    = m_subfolderDepth;
+    data.defaultSort       = m_sortMode;
+
+    if (!ShowSettingsPropertySheet(m_hwnd, m_hInst, data))
+        return;   // キャンセル
+
+    // 背景変更 → デバイスリソース再構築が必要
+    const bool bgChanged = (data.bgType       != m_bgType       ||
+                            data.bgColorRgb   != m_bgColorRgb   ||
+                            data.checkerColorA!= m_checkerColorA||
+                            data.checkerColorB!= m_checkerColorB);
+    const bool viewModeChanged = (data.viewMode != m_viewMode);
+
+    // メンバーに反映
+    m_viewMode         = data.viewMode;
+    m_singleScaleMode  = data.singleScaleMode;
+    m_vScrollScaleMode = data.vScrollScaleMode;
+    m_bgType           = data.bgType;
+    m_bgColorRgb       = data.bgColorRgb;
+    m_checkerColorA    = data.checkerColorA;
+    m_checkerColorB    = data.checkerColorB;
+    m_gapPx            = data.gapPx;
+    m_wheelScrollPx    = data.wheelScrollPx;
+    m_keyPageScrollPct = data.keyPageScrollPct;
+    m_keyNext          = data.keyNext;
+    m_keyPrev          = data.keyPrev;
+    m_keyToggleView    = data.keyToggleView;
+    m_prefetchCount    = data.prefetchCount;
+    m_threadCount      = data.threadCount;
+    m_cacheLimitMB     = data.cacheLimitMB;
+    m_subfolderDepth   = data.subfolderDepth;
+    m_sortMode         = data.defaultSort;
+
+    if (bgChanged)
+    {
+        // チェッカーブラシのみ再生成（シングルスレッドなので安全）
+        (void)CreateCheckerBrush();
+    }
+
+    if (viewModeChanged)
+        SwitchViewMode(m_viewMode);
+
+    WriteAllSettings();
+    UpdateSortMenu();
+    UpdateViewMenu();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 //=============================================================================
@@ -853,7 +1086,17 @@ void App::RenderSingleImage()
     if (FAILED(CreateDeviceResources())) return;
 
     m_pRT->BeginDraw();
-    m_pRT->Clear(D2D1::ColorF(0x1A1A1A));
+    // Phase 8: 動的背景
+    if (m_bgType == 1 && m_pCheckerBrush)
+    {
+        const D2D1_SIZE_F sz = m_pRT->GetSize();
+        m_pRT->Clear(D2D1::ColorF(m_checkerColorB));
+        m_pRT->FillRectangle(D2D1::RectF(0.f, 0.f, sz.width, sz.height), m_pCheckerBrush);
+    }
+    else
+    {
+        m_pRT->Clear(D2D1::ColorF(m_bgColorRgb));
+    }
 
     if (m_pBitmap)
     {
@@ -939,7 +1182,17 @@ void App::RenderVerticalScroll()
     if (FAILED(CreateDeviceResources())) return;
 
     m_pRT->BeginDraw();
-    m_pRT->Clear(D2D1::ColorF(0x1A1A1A));
+    // Phase 8: 動的背景
+    if (m_bgType == 1 && m_pCheckerBrush)
+    {
+        const D2D1_SIZE_F sz = m_pRT->GetSize();
+        m_pRT->Clear(D2D1::ColorF(m_checkerColorB));
+        m_pRT->FillRectangle(D2D1::RectF(0.f, 0.f, sz.width, sz.height), m_pCheckerBrush);
+    }
+    else
+    {
+        m_pRT->Clear(D2D1::ColorF(m_bgColorRgb));
+    }
 
     if (!m_files.empty() && !m_slots.empty())
     {
@@ -1244,15 +1497,92 @@ void App::SaveWindowLayout() const
     write(L"Width",  r.right  - r.left);
     write(L"Height", r.bottom - r.top);
 
-    // Scale modes
+    // Maximized state (Phase 8)
+    WritePrivateProfileStringW(L"Window", L"Maximized",
+        (wp.showCmd == SW_SHOWMAXIMIZED) ? L"1" : L"0",
+        m_configPath.c_str());
+
+    // Phase 8: call WriteAllSettings to persist all dynamic settings
+    WriteAllSettings();
+}
+
+//=============================================================================
+// WriteAllSettings  –  Phase 8: writes all runtime-changeable settings
+//=============================================================================
+
+void App::WriteAllSettings() const
+{
+    if (m_configPath.empty()) return;
+    const wchar_t* ini = m_configPath.c_str();
+
+    // ── [View] ─────────────────────────────────────────────────────────
     WritePrivateProfileStringW(L"View", L"SingleScaleMode",
         (m_singleScaleMode == SingleScaleMode::FitWindowShrink)
-            ? L"fit_window_shrink" : L"fit_window",
-        m_configPath.c_str());
+            ? L"fit_window_shrink" : L"fit_window", ini);
     WritePrivateProfileStringW(L"View", L"VScrollScaleMode",
         (m_vScrollScaleMode == VScrollScaleMode::FitWidth)
-            ? L"fit_width" : L"fit_width_shrink",
-        m_configPath.c_str());
+            ? L"fit_width" : L"fit_width_shrink", ini);
+    WritePrivateProfileStringW(L"View", L"ViewMode",
+        (m_viewMode == ViewMode::VerticalScroll)
+            ? L"vertical_scroll" : L"single_image", ini);
+    WritePrivateProfileStringW(L"View", L"BackgroundType",
+        (m_bgType == 1) ? L"checker" : L"solid", ini);
+
+    auto writeHex = [&](const wchar_t* sec, const wchar_t* key, DWORD rgb)
+    {
+        wchar_t buf[16];
+        swprintf_s(buf, L"%06lX", rgb);
+        WritePrivateProfileStringW(sec, key, buf, ini);
+    };
+    writeHex(L"View", L"BackgroundColor", m_bgColorRgb);
+    writeHex(L"View", L"CheckerColorA",   m_checkerColorA);
+    writeHex(L"View", L"CheckerColorB",   m_checkerColorB);
+
+    {
+        wchar_t buf[12];
+        swprintf_s(buf, L"%d", m_gapPx);
+        WritePrivateProfileStringW(L"View", L"ScrollGapPx", buf, ini);
+    }
+
+    // ── [Navigation] ───────────────────────────────────────────────────
+    {
+        wchar_t buf[12];
+        swprintf_s(buf, L"%d", m_wheelScrollPx);
+        WritePrivateProfileStringW(L"Navigation", L"WheelScrollPx", buf, ini);
+        swprintf_s(buf, L"%d", m_keyPageScrollPct);
+        WritePrivateProfileStringW(L"Navigation", L"KeyPageScrollPct", buf, ini);
+    }
+    WritePrivateProfileStringW(L"Navigation", L"Key_Next",
+        FormatVirtualKey(m_keyNext).c_str(), ini);
+    WritePrivateProfileStringW(L"Navigation", L"Key_Prev",
+        FormatVirtualKey(m_keyPrev).c_str(), ini);
+    WritePrivateProfileStringW(L"Navigation", L"Key_ToggleView",
+        FormatVirtualKey(m_keyToggleView).c_str(), ini);
+
+    // ── [Prefetch] ─────────────────────────────────────────────────────
+    {
+        wchar_t buf[12];
+        swprintf_s(buf, L"%d", m_prefetchCount);
+        WritePrivateProfileStringW(L"Prefetch", L"PrefetchCount", buf, ini);
+    }
+
+    // ── [Folder] ───────────────────────────────────────────────────────
+    {
+        wchar_t buf[12];
+        swprintf_s(buf, L"%d", m_subfolderDepth);
+        WritePrivateProfileStringW(L"Folder", L"SubfolderDepth", buf, ini);
+    }
+    {
+        const wchar_t* sortStr = L"name_asc";
+        switch (m_sortMode)
+        {
+        case SortMode::NameDesc: sortStr = L"name_desc"; break;
+        case SortMode::DateAsc:  sortStr = L"date_asc";  break;
+        case SortMode::DateDesc: sortStr = L"date_desc"; break;
+        default: break;
+        }
+        WritePrivateProfileStringW(L"Folder", L"DefaultSort", sortStr, ini);
+    }
 }
 
 //=============================================================================
@@ -1444,6 +1774,9 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         case IDM_FILE_OPEN_FOLDER:
             OpenFolderDialog();
             break;
+        case IDM_FILE_SETTINGS:
+            ShowSettingsDialog();
+            break;
         case IDM_FILE_EXIT:
             DestroyWindow(m_hwnd);
             break;
@@ -1551,57 +1884,57 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         {
             if (m_viewMode == ViewMode::SingleImage)
             {
-                switch (wParam)
+                if (wParam == m_keyNext || wParam == VK_DOWN)
                 {
-                case VK_RIGHT: case VK_DOWN:
                     if (m_currentIndex < (int)m_files.size() - 1)
                         NavigateTo(m_currentIndex + 1);
-                    break;
-                case VK_LEFT: case VK_UP:
+                }
+                else if (wParam == m_keyPrev || wParam == VK_UP)
+                {
                     if (m_currentIndex > 0)
                         NavigateTo(m_currentIndex - 1);
-                    break;
-                case VK_NEXT:
+                }
+                else if (wParam == VK_NEXT)
+                {
                     if (m_currentIndex < (int)m_files.size() - 1)
                         NavigateTo(m_currentIndex + 1);
-                    break;
-                case VK_PRIOR:
+                }
+                else if (wParam == VK_PRIOR)
+                {
                     if (m_currentIndex > 0)
                         NavigateTo(m_currentIndex - 1);
-                    break;
                 }
             }
             else // VerticalScroll
             {
-                switch (wParam)
+                if (wParam == m_keyNext || wParam == VK_DOWN)
                 {
-                case VK_RIGHT: case VK_DOWN:
                     if (m_currentIndex < (int)m_files.size() - 1)
                         NavigateTo(m_currentIndex + 1);
-                    break;
-                case VK_LEFT: case VK_UP:
+                }
+                else if (wParam == m_keyPrev || wParam == VK_UP)
+                {
                     if (m_currentIndex > 0)
                         NavigateTo(m_currentIndex - 1);
-                    break;
-                case VK_NEXT:
-                {
-                    double halfPage = m_pRT
-                        ? static_cast<double>(m_pRT->GetSize().height) * 0.5 : 200.0;
-                    ScrollBy(halfPage);
-                    break;
                 }
-                case VK_PRIOR:
+                else if (wParam == VK_NEXT)
                 {
-                    double halfPage = m_pRT
-                        ? static_cast<double>(m_pRT->GetSize().height) * 0.5 : 200.0;
-                    ScrollBy(-halfPage);
-                    break;
+                    const double scrollAmt = m_pRT
+                        ? static_cast<double>(m_pRT->GetSize().height)
+                          * (m_keyPageScrollPct / 100.0) : 200.0;
+                    ScrollBy(scrollAmt);
                 }
+                else if (wParam == VK_PRIOR)
+                {
+                    const double scrollAmt = m_pRT
+                        ? static_cast<double>(m_pRT->GetSize().height)
+                          * (m_keyPageScrollPct / 100.0) : 200.0;
+                    ScrollBy(-scrollAmt);
                 }
             }
         }
-        // V key: toggle view mode
-        if (wParam == 'V')
+        // トグルキー: 表示モード切替
+        if (wParam == m_keyToggleView)
             SwitchViewMode(m_viewMode == ViewMode::SingleImage
                            ? ViewMode::VerticalScroll : ViewMode::SingleImage);
         // Phase 7: digit keys – Shift+1~0 = move, Ctrl+1~0 = copy
@@ -2035,9 +2368,7 @@ void App::StartIndexing(const std::wstring& folder)
 
     m_currentFolder = folder;   // リロード用に記憶
 
-    const int rawDepth = GetPrivateProfileIntW(
-        L"Folder", L"SubfolderDepth", 0, m_configPath.c_str());
-    const int maxDepth = std::max(0, std::min(10, rawDepth));
+    const int maxDepth = std::max(0, std::min(10, m_subfolderDepth));  // Phase 8: メンバー使用
 
     m_cancelIndex.store(false);
     m_indexThread = std::thread(&App::IndexerThread, this, folder, maxDepth);
@@ -2848,6 +3179,9 @@ void App::ShowContextMenu(int x, int y)
     {
         AppendMenuW(hFile, MF_STRING, IDM_FILE_OPEN_FOLDER,
             L"\u30d5\u30a9\u30eb\u30c0\u3092\u958b\u304f(&O)\tCtrl+O");
+        AppendMenuW(hFile, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hFile, MF_STRING, IDM_FILE_SETTINGS,
+            L"\u8a2d\u5b9a(&E)...\tCtrl+,");
         AppendMenuW(hFile, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hFile, MF_STRING, IDM_FILE_EXIT, L"\u7d42\u4e86(&X)");
         AppendMenuW(hMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(hFile),

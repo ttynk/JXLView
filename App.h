@@ -172,6 +172,32 @@ private:
     ImageCache       m_cache;
     PrefetchManager  m_prefetch;
     int              m_prefetchCount   = 5;
+    int              m_threadCount     = 0;    // Phase 8: 0=自動(CPU半分)
+    int              m_cacheLimitMB    = 512;  // Phase 8
+
+    //------------------------------------------------------------------------
+    // Phase 8: background color / checker
+    //------------------------------------------------------------------------
+    int              m_bgType          = 0;         // 0=solid, 1=checker
+    DWORD            m_bgColorRgb      = 0x1A1A1A;  // [View] BackgroundColor
+    DWORD            m_checkerColorA   = 0x808080;  // [View] CheckerColorA
+    DWORD            m_checkerColorB   = 0x606060;  // [View] CheckerColorB
+
+    // Phase 8: checker pattern brush (device-dependent)
+    ID2D1BitmapBrush* m_pCheckerBrush  = nullptr;
+
+    //------------------------------------------------------------------------
+    // Phase 8: configurable key bindings
+    //------------------------------------------------------------------------
+    UINT             m_keyNext          = VK_RIGHT;  // [Navigation] Key_Next
+    UINT             m_keyPrev          = VK_LEFT;   // [Navigation] Key_Prev
+    UINT             m_keyToggleView    = static_cast<UINT>('V'); // Key_ToggleView
+    int              m_keyPageScrollPct = 50;        // [Navigation] KeyPageScrollPct
+
+    //------------------------------------------------------------------------
+    // Phase 8: subfolder depth (cached from config.ini)
+    //------------------------------------------------------------------------
+    int              m_subfolderDepth   = 0;         // [Folder] SubfolderDepth
 
     //------------------------------------------------------------------------
     // Phase 7: ファイル操作 宛先パス
@@ -273,6 +299,15 @@ private:
     void        SetBottomUIVisible(bool visible);
     void        StartMouseTracking();
     void        StartNcMouseTracking();
+
+    //------------------------------------------------------------------------
+    // Phase 8: settings dialog
+    //------------------------------------------------------------------------
+    void ShowSettingsDialog();
+    void WriteAllSettings() const;
+    HRESULT CreateCheckerBrush();
+    static UINT             ParseVirtualKey(const wchar_t* name);
+    static std::wstring     FormatVirtualKey(UINT vk);
 
     //------------------------------------------------------------------------
     // Window layout (config.ini [Window])

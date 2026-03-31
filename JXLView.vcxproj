@@ -165,6 +165,8 @@
     <ClInclude Include="ImageDecoder.h" />
     <ClInclude Include="ImageCache.h" />
     <ClInclude Include="PrefetchManager.h" />
+    <ClInclude Include="resource.h" />
+    <ClInclude Include="SettingsDlg.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="pch.cpp">
@@ -176,6 +178,10 @@
     <ClCompile Include="ImageCache.cpp" />
     <ClCompile Include="PrefetchManager.cpp" />
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="SettingsDlg.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="JXLView.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

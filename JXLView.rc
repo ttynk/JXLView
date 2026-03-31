@@ -1,0 +1,183 @@
+// JXLView.rc  -  Resource script for settings property sheet
+// Encoding: UTF-8
+#pragma code_page(65001)
+
+#include "resource.h"
+#include <windows.h>
+#include <commctrl.h>
+
+#ifndef IDC_STATIC
+#define IDC_STATIC (-1)
+#endif
+
+// =============================================================================
+// IDD_SETTINGS_VIEW  -  表示ページ
+// =============================================================================
+IDD_SETTINGS_VIEW DIALOGEX 0, 0, 260, 232
+STYLE DS_SETFONT | WS_CHILD | WS_CLIPSIBLINGS
+FONT 9, "Segoe UI", 0, 0, 0x1
+BEGIN
+    // 表示モード
+    GROUPBOX        "表示モード", IDC_STATIC,            6,   5, 248,  28
+    CONTROL         "1枚表示(&S)",          IDC_RADIO_SINGLE,
+                    "Button", BS_AUTORADIOBUTTON | WS_GROUP,  14,  16,  72,  12
+    CONTROL         "縦スクロール(&V)",     IDC_RADIO_VSCROLL,
+                    "Button", BS_AUTORADIOBUTTON,             96,  16,  80,  12
+
+    // スケールモード (1枚表示)
+    GROUPBOX        "スケール (1枚表示)", IDC_STATIC,     6,  38, 122,  42
+    CONTROL         "ウィンドウに合わせる(&W)", IDC_RADIO_SCALE_FIT_WINDOW,
+                    "Button", BS_AUTORADIOBUTTON | WS_GROUP,  12,  50, 112,  12
+    CONTROL         "縮小のみ(&R)",         IDC_RADIO_SCALE_FIT_WIN_SHR,
+                    "Button", BS_AUTORADIOBUTTON,             12,  64, 112,  12
+
+    // スケールモード (縦スクロール)
+    GROUPBOX        "スケール (縦スクロール)", IDC_STATIC, 132, 38, 122,  42
+    CONTROL         "幅に合わせる(&F)",     IDC_RADIO_SCALE_FIT_WIDTH,
+                    "Button", BS_AUTORADIOBUTTON | WS_GROUP, 138,  50, 112,  12
+    CONTROL         "縮小のみ(&G)",         IDC_RADIO_SCALE_FIT_WID_SHR,
+                    "Button", BS_AUTORADIOBUTTON,            138,  64, 112,  12
+
+    // 背景
+    GROUPBOX        "背景", IDC_STATIC,                  6,  86, 248, 108
+    CONTROL         "単色(&C)",             IDC_RADIO_BG_SOLID,
+                    "Button", BS_AUTORADIOBUTTON | WS_GROUP,  14,  98,  56,  12
+    CONTROL         "チェッカー柄(&K)",     IDC_RADIO_BG_CHECKER,
+                    "Button", BS_AUTORADIOBUTTON,             76,  98,  72,  12
+
+    LTEXT           "背景色:",     IDC_STATIC, 14, 117,  44, 12
+    PUSHBUTTON      "#1A1A1A  変更(&L)...", IDC_BTN_BGCOLOR,    64, 113, 80, 14
+
+    LTEXT           "チェッカー A:",IDC_STATIC, 14, 137,  54, 12
+    PUSHBUTTON      "#808080  変更(&A)...", IDC_BTN_CHECKER_A,  74, 133, 80, 14
+
+    LTEXT           "チェッカー B:",IDC_STATIC, 14, 157,  54, 12
+    PUSHBUTTON      "#606060  変更(&B)...", IDC_BTN_CHECKER_B,  74, 153, 80, 14
+
+    // 画像間スペース
+    LTEXT           "画像間スペース (px):", IDC_STATIC,   6, 203,  96, 12
+    EDITTEXT        IDC_EDIT_GAP,                        106, 201,  36, 14,
+                    ES_RIGHT | ES_NUMBER | WS_GROUP
+    CONTROL         "", IDC_SPIN_GAP, UPDOWN_CLASS,
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS | UDS_AUTOBUDDY,
+                    0, 0, 11, 14
+END
+
+// =============================================================================
+// IDD_SETTINGS_CONTROLS  -  操作ページ
+// =============================================================================
+IDD_SETTINGS_CONTROLS DIALOGEX 0, 0, 260, 200
+STYLE DS_SETFONT | WS_CHILD | WS_CLIPSIBLINGS
+FONT 9, "Segoe UI", 0, 0, 0x1
+BEGIN
+    // スクロール量
+    GROUPBOX        "スクロール量", IDC_STATIC,           6,   5, 248,  58
+
+    LTEXT           "ホイール スクロール量 (px):", IDC_STATIC, 14,  20, 120, 12
+    EDITTEXT        IDC_EDIT_WHEEL_PX,                   140,  18,  46, 14,
+                    ES_RIGHT | ES_NUMBER | WS_GROUP
+    CONTROL         "", IDC_SPIN_WHEEL_PX, UPDOWN_CLASS,
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS | UDS_AUTOBUDDY,
+                    0, 0, 11, 14
+
+    LTEXT           "ページ送りスクロール量 (%):", IDC_STATIC, 14,  40, 120, 12
+    EDITTEXT        IDC_EDIT_PAGE_PCT,                   140,  38,  46, 14,
+                    ES_RIGHT | ES_NUMBER | WS_GROUP
+    CONTROL         "", IDC_SPIN_PAGE_PCT, UPDOWN_CLASS,
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS | UDS_AUTOBUDDY,
+                    0, 0, 11, 14
+
+    // キーバインド
+    GROUPBOX        "キーバインド", IDC_STATIC,           6,  70, 248,  96
+
+    LTEXT           "次の画像:",     IDC_STATIC,          14,  84,  60, 12
+    EDITTEXT        IDC_EDIT_KEY_NEXT,                    78,  82,  80, 14,
+                    ES_READONLY | WS_GROUP
+    PUSHBUTTON      "変更(&N)...",  IDC_BTN_KEY_NEXT,    162,  82,  52, 14
+
+    LTEXT           "前の画像:",     IDC_STATIC,          14, 104,  60, 12
+    EDITTEXT        IDC_EDIT_KEY_PREV,                    78, 102,  80, 14,
+                    ES_READONLY | WS_GROUP
+    PUSHBUTTON      "変更(&P)...",  IDC_BTN_KEY_PREV,    162, 102,  52, 14
+
+    LTEXT           "表示切替:",     IDC_STATIC,          14, 124,  60, 12
+    EDITTEXT        IDC_EDIT_KEY_TOGGLE,                  78, 122,  80, 14,
+                    ES_READONLY | WS_GROUP
+    PUSHBUTTON      "変更(&T)...",  IDC_BTN_KEY_TOGGLE,  162, 122,  52, 14
+
+    LTEXT           "※ 上矢印/下矢印キーは常に前/次の画像に対応します。",
+                    IDC_STATIC,                           14, 148, 232, 12
+END
+
+// =============================================================================
+// IDD_SETTINGS_PERF  -  パフォーマンスページ
+// =============================================================================
+IDD_SETTINGS_PERF DIALOGEX 0, 0, 260, 160
+STYLE DS_SETFONT | WS_CHILD | WS_CLIPSIBLINGS
+FONT 9, "Segoe UI", 0, 0, 0x1
+BEGIN
+    GROUPBOX        "デコード・キャッシュ", IDC_STATIC,   6,   5, 248, 110
+
+    LTEXT           "プリフェッチ枚数 (前後):", IDC_STATIC, 14,  20, 112, 12
+    EDITTEXT        IDC_EDIT_PREFETCH,                   132,  18,  46, 14,
+                    ES_RIGHT | ES_NUMBER | WS_GROUP
+    CONTROL         "", IDC_SPIN_PREFETCH, UPDOWN_CLASS,
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS | UDS_AUTOBUDDY,
+                    0, 0, 11, 14
+
+    LTEXT           "デコードスレッド数 (0=自動):", IDC_STATIC, 14, 40, 112, 12
+    EDITTEXT        IDC_EDIT_THREADS,                    132,  38,  46, 14,
+                    ES_RIGHT | ES_NUMBER | WS_GROUP
+    CONTROL         "", IDC_SPIN_THREADS, UPDOWN_CLASS,
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS | UDS_AUTOBUDDY,
+                    0, 0, 11, 14
+
+    LTEXT           "キャッシュ上限 (MB):", IDC_STATIC,  14,  60, 112, 12
+    EDITTEXT        IDC_EDIT_CACHE_MB,                   132,  58,  46, 14,
+                    ES_RIGHT | ES_NUMBER | WS_GROUP
+    CONTROL         "", IDC_SPIN_CACHE_MB, UPDOWN_CLASS,
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS | UDS_AUTOBUDDY,
+                    0, 0, 11, 14
+
+    LTEXT           "※ スレッド数とキャッシュ上限の変更は次回起動時から有効になります。",
+                    IDC_STATIC,                          14,  86, 232, 20
+END
+
+// =============================================================================
+// IDD_SETTINGS_FOLDER  -  フォルダページ
+// =============================================================================
+IDD_SETTINGS_FOLDER DIALOGEX 0, 0, 260, 130
+STYLE DS_SETFONT | WS_CHILD | WS_CLIPSIBLINGS
+FONT 9, "Segoe UI", 0, 0, 0x1
+BEGIN
+    GROUPBOX        "フォルダ設定", IDC_STATIC,           6,   5, 248,  90
+
+    LTEXT           "サブフォルダ探索深さ (0–10):", IDC_STATIC, 14,  20, 124, 12
+    EDITTEXT        IDC_EDIT_SUBFOLDER,                  144,  18,  36, 14,
+                    ES_RIGHT | ES_NUMBER | WS_GROUP
+    CONTROL         "", IDC_SPIN_SUBFOLDER, UPDOWN_CLASS,
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS | UDS_AUTOBUDDY,
+                    0, 0, 11, 14
+
+    LTEXT           "デフォルトのソート順:", IDC_STATIC,  14,  44, 100, 12
+    COMBOBOX        IDC_COMBO_SORT,                      120,  42, 124, 80,
+                    CBS_DROPDOWNLIST | WS_VSCROLL
+END
+
+// =============================================================================
+// IDD_KEY_CAPTURE  -  キーキャプチャダイアログ
+// =============================================================================
+IDD_KEY_CAPTURE DIALOGEX 0, 0, 200, 90
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "キーの変更"
+FONT 9, "Segoe UI", 0, 0, 0x1
+BEGIN
+    LTEXT           "割り当てたいキーを 1 つ押してください。",
+                    IDC_STATIC_KEY_PROMPT,               10,  10, 180, 16
+
+    EDITTEXT        IDC_STATIC_KEY_CURRENT,              10,  32, 180, 14,
+                    ES_CENTER | ES_READONLY
+
+    DEFPUSHBUTTON   "OK",     IDOK,                      42,  60,  50, 14
+    PUSHBUTTON      "キャンセル", IDCANCEL,              108,  60,  50, 14
+END

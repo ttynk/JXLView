@@ -347,6 +347,15 @@ bool App::Initialize(HINSTANCE hInstance, LPWSTR lpCmdLine, int nCmdShow)
             L"Segoe UI", fontBuf, LF_FACESIZE, m_configPath.c_str());
         m_titleFontName = fontBuf;
 
+        const int rawFontSize = GetPrivateProfileIntW(
+            L"TitleBar", L"FontSize", 12, m_configPath.c_str());
+        m_titleFontSize = (rawFontSize >= 6 && rawFontSize <= 144)
+                          ? static_cast<float>(rawFontSize) : 12.0f;
+
+        m_titleFontBold      = GetPrivateProfileIntW(L"TitleBar", L"Bold",      0, m_configPath.c_str()) != 0;
+        m_titleFontItalic    = GetPrivateProfileIntW(L"TitleBar", L"Italic",    0, m_configPath.c_str()) != 0;
+        m_titleFontUnderline = GetPrivateProfileIntW(L"TitleBar", L"Underline", 0, m_configPath.c_str()) != 0;
+
         // Colors: 6-digit hex RGB without '0x' prefix (e.g. "1E1E2E")
         auto readRgb = [&](const wchar_t* key, DWORD def) -> DWORD
         {
@@ -631,13 +640,17 @@ HRESULT App::InitD2D()
     {
         const wchar_t* const titleFont =
             m_titleFontName.empty() ? L"Segoe UI" : m_titleFontName.c_str();
+        const DWRITE_FONT_WEIGHT titleWeight =
+            m_titleFontBold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
+        const DWRITE_FONT_STYLE titleStyle =
+            m_titleFontItalic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
         if (SUCCEEDED(hr))
             hr = m_pDWrite->CreateTextFormat(
                 titleFont, nullptr,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
+                titleWeight,
+                titleStyle,
                 DWRITE_FONT_STRETCH_NORMAL,
-                12.0f, L"ja-JP",
+                m_titleFontSize, L"ja-JP",
                 &m_pTitleFormat);
         if (SUCCEEDED(hr))
         {
@@ -645,14 +658,14 @@ HRESULT App::InitD2D()
             m_pTitleFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
 
-        // タイトルバーボタン用テキストフォーマット (中央揃え)
+        // タイトルバーボタン用テキストフォーマット (中央揃え、スタイルなし固定)
         if (SUCCEEDED(hr))
             hr = m_pDWrite->CreateTextFormat(
                 titleFont, nullptr,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                12.0f, L"ja-JP",
+                m_titleFontSize, L"ja-JP",
                 &m_pTitleBtnFormat);
         if (SUCCEEDED(hr))
         {
@@ -1135,9 +1148,25 @@ void App::RenderTitleBar()
     {
         wchar_t title[512] = {};
         GetWindowTextW(m_hwnd, title, _countof(title));
-        m_pRT->DrawTextW(title, static_cast<UINT32>(wcslen(title)),
-            m_pTitleFormat,
-            D2D1::RectF(8.0f, 0, w - bw * 3.0f, bh), m_pTitleTextBrush);
+        const UINT32 len = static_cast<UINT32>(wcslen(title));
+        const float textW = w - bw * 3.0f - 8.0f;
+        if (m_titleFontUnderline && m_pDWrite && len > 0 && textW > 0)
+        {
+            IDWriteTextLayout* pLayout = nullptr;
+            if (SUCCEEDED(m_pDWrite->CreateTextLayout(
+                    title, len, m_pTitleFormat, textW, bh, &pLayout)))
+            {
+                const DWRITE_TEXT_RANGE all = { 0, len };
+                pLayout->SetUnderline(TRUE, all);
+                m_pRT->DrawTextLayout(D2D1::Point2F(8.0f, 0), pLayout, m_pTitleTextBrush);
+                SafeRelease(pLayout);
+            }
+        }
+        else
+        {
+            m_pRT->DrawTextW(title, len, m_pTitleFormat,
+                D2D1::RectF(8.0f, 0, w - bw * 3.0f, bh), m_pTitleTextBrush);
+        }
     }
 
     // \u30a6\u30a3\u30f3\u30c9\u30a6\u30dc\u30bf\u30f3: [_] [\u25a1/\u274f] [\u00d7]

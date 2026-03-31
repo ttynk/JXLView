@@ -130,11 +130,15 @@ private:
     std::wstring m_errorMessage;   // set when decode fails; cleared on next load
 
     // TitleBar / TrackBar config (read from [TitleBar] in config.ini)
-    int          m_titleBarH        = 30;          // title bar overlay height (px)
-    int          m_trackBarH        = 30;          // seek-bar overlay height (px)
-    std::wstring m_titleFontName;                  // title bar font family
-    DWORD        m_titleBgColorRgb  = 0x1E1E2E;   // title bar background RGB
-    DWORD        m_titleTextColorRgb= 0xCCCCCC;   // title bar text RGB
+    int          m_titleBarH         = 30;          // title bar overlay height (px)
+    int          m_trackBarH         = 30;          // seek-bar overlay height (px)
+    std::wstring m_titleFontName;                   // title bar font family
+    float        m_titleFontSize     = 12.0f;       // font size in points
+    bool         m_titleFontBold     = false;       // bold
+    bool         m_titleFontItalic   = false;       // italic
+    bool         m_titleFontUnderline= false;       // underline
+    DWORD        m_titleBgColorRgb   = 0x1E1E2E;   // title bar background RGB
+    DWORD        m_titleTextColorRgb = 0xCCCCCC;   // title bar text RGB
 
     //------------------------------------------------------------------------
     // Phase 4: decoder factory & pixel limit

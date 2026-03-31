@@ -128,6 +128,10 @@
       <AdditionalDependencies>d2d1.lib;dwrite.lib;windowscodecs.lib;dxgi.lib;shlwapi.lib;comctl32.lib;dwmapi.lib;jxl.lib;jxl_cms.lib;jxl_threads.lib;hwy.lib;brotlidec.lib;brotlicommon.lib;lcms2.lib;libwebpdecoder.lib;libsharpyuv.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)vcpkg_installed\x64-windows-static-md\debug\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
+    <PostBuildEvent>
+      <Command>if not exist &quot;$(OutDir)config.ini&quot; copy &quot;$(ProjectDir)config.ini&quot; &quot;$(OutDir)config.ini&quot;</Command>
+      <Message>Copying default config.ini to output directory</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -149,6 +153,10 @@
       <AdditionalDependencies>d2d1.lib;dwrite.lib;windowscodecs.lib;dxgi.lib;shlwapi.lib;comctl32.lib;dwmapi.lib;jxl.lib;jxl_cms.lib;jxl_threads.lib;hwy.lib;brotlidec.lib;brotlicommon.lib;lcms2.lib;libwebpdecoder.lib;libsharpyuv.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)vcpkg_installed\x64-windows-static-md\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
+    <PostBuildEvent>
+      <Command>if not exist &quot;$(OutDir)config.ini&quot; copy &quot;$(ProjectDir)config.ini&quot; &quot;$(OutDir)config.ini&quot;</Command>
+      <Message>Copying default config.ini to output directory</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
 
   <ItemGroup>

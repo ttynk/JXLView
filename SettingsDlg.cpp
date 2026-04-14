@@ -67,6 +67,59 @@ std::wstring FormatVirtualKey(UINT vk)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// ModifierKey helpers – Ctrl / Shift / Alt / None  ↔  UINT  (内部使用)
+// ─────────────────────────────────────────────────────────────────────────────
+
+static UINT ParseModifierKey(const wchar_t* name)
+{
+    if (!name || !name[0]) return 0;
+    if (_wcsicmp(name, L"Ctrl")  == 0) return VK_CONTROL;
+    if (_wcsicmp(name, L"Shift") == 0) return VK_SHIFT;
+    if (_wcsicmp(name, L"Alt")   == 0) return VK_MENU;
+    return 0;
+}
+
+static std::wstring FormatModifierKey(UINT vk)
+{
+    switch (vk)
+    {
+    case VK_CONTROL: return L"Ctrl";
+    case VK_SHIFT:   return L"Shift";
+    case VK_MENU:    return L"Alt";
+    default:         return L"なし";
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HotKey helpers  – "Ctrl+C" / "Shift+Delete" / "C"  ↔  HotKey
+// ─────────────────────────────────────────────────────────────────────────────
+
+HotKey ParseHotKey(const wchar_t* text)
+{
+    if (!text || !text[0]) return {0, 0};
+    const wchar_t* plus = wcschr(text, L'+');
+    if (plus)
+    {
+        // "Modifier+Key"
+        std::wstring modStr(text, plus);
+        const UINT mod = ParseModifierKey(modStr.c_str());
+        const UINT key = ParseVirtualKey(plus + 1);
+        return {mod, key};
+    }
+    // 修飾キーなしの単一キー
+    const UINT key = ParseVirtualKey(text);
+    return {0, key};
+}
+
+std::wstring FormatHotKey(const HotKey& hk)
+{
+    if (hk.key == 0) return L"";   // 未設定
+    if (hk.modifier != 0)
+        return FormatModifierKey(hk.modifier) + L"+" + FormatVirtualKey(hk.key);
+    return FormatVirtualKey(hk.key);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Internal helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -503,9 +556,261 @@ static INT_PTR CALLBACK FolderPageProc(
 // ─────────────────────────────────────────────────────────────────────────────
 
 bool ShowSettingsPropertySheet(HWND hwndParent, HINSTANCE hInst,
+                               SettingsData& data);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// IDD_FILEOPS_KEY_EDIT プロシージャ  –  スロットごとのホットキー編集
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct FileOpsKeyEditParam
+{
+    const wchar_t* info;   // 表示用テキスト (スロット名等)
+    HotKey hk;             // 入力/出力
+};
+
+static INT_PTR CALLBACK FileOpsKeyEditDlgProc(
+    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg)
+    {
+    case WM_INITDIALOG:
+    {
+        auto* p = reinterpret_cast<FileOpsKeyEditParam*>(lParam);
+        SetWindowLongPtrW(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(p));
+
+        SetDlgItemTextW(hwnd, IDC_STATIC_FILEOPS_INFO, p->info);
+
+        // 修飾キーコンボボックス
+        static const wchar_t* const kModLabels[] = { L"Ctrl", L"Shift", L"Alt", L"なし" };
+        HWND hCombo = GetDlgItem(hwnd, IDC_COMBO_FILEOPS_MOD);
+        for (const auto* s : kModLabels)
+            SendMessageW(hCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s));
+        {
+            int sel = 3;
+            switch (p->hk.modifier)
+            {
+            case VK_CONTROL: sel = 0; break;
+            case VK_SHIFT:   sel = 1; break;
+            case VK_MENU:    sel = 2; break;
+            }
+            SendMessageW(hCombo, CB_SETCURSEL, static_cast<WPARAM>(sel), 0);
+        }
+
+        // キー表示
+        SetDlgItemTextW(hwnd, IDC_EDIT_FILEOPS_KEY,
+            FormatVirtualKey(p->hk.key).c_str());
+        return TRUE;
+    }
+    case WM_COMMAND:
+    {
+        auto* p = reinterpret_cast<FileOpsKeyEditParam*>(
+            GetWindowLongPtrW(hwnd, DWLP_USER));
+        switch (LOWORD(wParam))
+        {
+        case IDC_BTN_FILEOPS_CAPTURE:
+            if (p)
+            {
+                UINT vk = p->hk.key;
+                if (CaptureKey(hwnd, vk))
+                {
+                    p->hk.key = vk;
+                    SetDlgItemTextW(hwnd, IDC_EDIT_FILEOPS_KEY,
+                        FormatVirtualKey(vk).c_str());
+                }
+            }
+            return TRUE;
+        case IDOK:
+            if (p)
+            {
+                static const UINT kModVk[] = { VK_CONTROL, VK_SHIFT, VK_MENU, 0 };
+                const int sel = static_cast<int>(
+                    SendMessageW(GetDlgItem(hwnd, IDC_COMBO_FILEOPS_MOD),
+                        CB_GETCURSEL, 0, 0));
+                p->hk.modifier = (sel >= 0 && sel < 4) ? kModVk[sel] : 0;
+            }
+            EndDialog(hwnd, IDOK);
+            return TRUE;
+        case IDCANCEL:
+            EndDialog(hwnd, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    }
+    return FALSE;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Page 5: IDD_SETTINGS_FILEOPS
+// ─────────────────────────────────────────────────────────────────────────────
+
+// ListViewの列定義
+namespace
+{
+    enum { FOPS_COL_KIND, FOPS_COL_NUM, FOPS_COL_PATH, FOPS_COL_KEY, FOPS_COL_COUNT };
+    // ListViewアイテム番号: 0-9=コピースロット, 10-19=移動スロット
+    inline bool isCopyItem(int iItem) { return iItem < 10; }
+    inline int  slotIndex(int iItem)  { return iItem < 10 ? iItem : iItem - 10; }
+}
+
+// ListViewの列テキストを更新
+static void FileOpsUpdateListItem(HWND hList, int iItem, SettingsData* pData)
+{
+    const bool isCopy = isCopyItem(iItem);
+    const int  slot   = slotIndex(iItem);
+
+    const std::wstring& path = isCopy
+        ? pData->copyPaths[slot] : pData->movePaths[slot];
+    const HotKey& hk = isCopy
+        ? pData->copyHotKeys[slot] : pData->moveHotKeys[slot];
+
+    std::wstring keyStr = FormatHotKey(hk);
+    if (keyStr.empty()) keyStr = L"-";
+
+    // 列 0: 種類
+    LVITEMW lvi = {};
+    lvi.mask    = LVIF_TEXT;
+    lvi.iItem   = iItem;
+    lvi.iSubItem = FOPS_COL_KIND;
+    lvi.pszText = const_cast<LPWSTR>(isCopy ? L"コピー" : L"移動");
+    ListView_SetItem(hList, &lvi);
+
+    // 列 1: 番号
+    wchar_t numBuf[4];
+    swprintf_s(numBuf, L"%d", slot + 1);
+    lvi.iSubItem = FOPS_COL_NUM;
+    lvi.pszText  = numBuf;
+    ListView_SetItem(hList, &lvi);
+
+    // 列 2: パス
+    std::wstring pathDisp = path.empty() ? L"(未設定)" : path;
+    lvi.iSubItem = FOPS_COL_PATH;
+    lvi.pszText  = const_cast<LPWSTR>(pathDisp.c_str());
+    ListView_SetItem(hList, &lvi);
+
+    // 列 3: ホットキー
+    lvi.iSubItem = FOPS_COL_KEY;
+    lvi.pszText  = const_cast<LPWSTR>(keyStr.c_str());
+    ListView_SetItem(hList, &lvi);
+}
+
+static void FileOpsEditSelected(HWND hwnd, HWND hList, SettingsData* pData)
+{
+    const int iItem = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
+    if (iItem < 0) return;
+
+    const bool isCopy = isCopyItem(iItem);
+    const int  slot   = slotIndex(iItem);
+    HotKey& hk = isCopy ? pData->copyHotKeys[slot] : pData->moveHotKeys[slot];
+
+    wchar_t infoText[128];
+    const int slotNum = slot + 1;
+    swprintf_s(infoText, _countof(infoText),
+        L"%s先 %d (%s)",
+        isCopy ? L"コピー" : L"移動", slotNum,
+        (isCopy ? pData->copyPaths[slot] : pData->movePaths[slot]).empty()
+            ? L"未設定" : (isCopy ? pData->copyPaths[slot] : pData->movePaths[slot]).c_str());
+
+    FileOpsKeyEditParam param{ infoText, hk };
+    const INT_PTR res = DialogBoxParamW(
+        GetModuleHandleW(nullptr),
+        MAKEINTRESOURCEW(IDD_FILEOPS_KEY_EDIT),
+        hwnd,
+        FileOpsKeyEditDlgProc,
+        reinterpret_cast<LPARAM>(&param));
+    if (res == IDOK)
+    {
+        hk = param.hk;
+        FileOpsUpdateListItem(hList, iItem, pData);
+    }
+}
+
+static INT_PTR CALLBACK FileOpsPageProc(
+    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg)
+    {
+    case WM_INITDIALOG:
+    {
+        auto* pPsp  = reinterpret_cast<LPPROPSHEETPAGEW>(lParam);
+        auto* pData = reinterpret_cast<SettingsData*>(pPsp->lParam);
+        SetWindowLongPtrW(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(pData));
+
+        HWND hList = GetDlgItem(hwnd, IDC_LIST_FILEOPS_KEYS);
+
+        // 拡張スタイルを有効化
+        ListView_SetExtendedListViewStyle(hList,
+            LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+
+        // 列を追加
+        {
+            LVCOLUMNW col = {};
+            col.mask = LVCF_TEXT | LVCF_WIDTH;
+
+            col.cx = 52;  col.pszText = const_cast<LPWSTR>(L"種類");
+            ListView_InsertColumn(hList, FOPS_COL_KIND, &col);
+
+            col.cx = 28;  col.pszText = const_cast<LPWSTR>(L"#");
+            ListView_InsertColumn(hList, FOPS_COL_NUM, &col);
+
+            col.cx = 142; col.pszText = const_cast<LPWSTR>(L"パス");
+            ListView_InsertColumn(hList, FOPS_COL_PATH, &col);
+
+            col.cx = 90;  col.pszText = const_cast<LPWSTR>(L"ホットキー");
+            ListView_InsertColumn(hList, FOPS_COL_KEY, &col);
+        }
+
+        // アイテムを追加 (コピー 0-9, 移動 10-19)
+        for (int i = 0; i < 20; ++i)
+        {
+            LVITEMW lvi = {};
+            lvi.mask    = LVIF_TEXT;
+            lvi.iItem   = i;
+            lvi.iSubItem = FOPS_COL_KIND;
+            lvi.pszText = const_cast<LPWSTR>(isCopyItem(i) ? L"コピー" : L"移動");
+            ListView_InsertItem(hList, &lvi);
+            FileOpsUpdateListItem(hList, i, pData);
+        }
+        return TRUE;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wParam) == IDC_BTN_FILEOPS_EDIT)
+        {
+            auto* pData = reinterpret_cast<SettingsData*>(
+                GetWindowLongPtrW(hwnd, DWLP_USER));
+            FileOpsEditSelected(hwnd, GetDlgItem(hwnd, IDC_LIST_FILEOPS_KEYS), pData);
+        }
+        return TRUE;
+    case WM_NOTIFY:
+    {
+        auto* pHdr = reinterpret_cast<LPNMHDR>(lParam);
+        if (pHdr->idFrom == IDC_LIST_FILEOPS_KEYS && pHdr->code == NM_DBLCLK)
+        {
+            auto* pData = reinterpret_cast<SettingsData*>(
+                GetWindowLongPtrW(hwnd, DWLP_USER));
+            FileOpsEditSelected(hwnd, GetDlgItem(hwnd, IDC_LIST_FILEOPS_KEYS), pData);
+            return TRUE;
+        }
+        if (pHdr->code == PSN_APPLY)
+        {
+            // 変更はリアルタイムに pData へ协等済み
+            SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, PSNRET_NOERROR);
+            return TRUE;
+        }
+        break;
+    }
+    }
+    return FALSE;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ShowSettingsPropertySheet
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool ShowSettingsPropertySheet(HWND hwndParent, HINSTANCE hInst,
                                SettingsData& data)
 {
-    PROPSHEETPAGEW pages[4] = {};
+    PROPSHEETPAGEW pages[5] = {};
 
     auto initPage = [&](PROPSHEETPAGEW& psp, UINT dlgId, DLGPROC proc)
     {
@@ -521,12 +826,14 @@ bool ShowSettingsPropertySheet(HWND hwndParent, HINSTANCE hInst,
     initPage(pages[1], IDD_SETTINGS_CONTROLS, ControlsPageProc);
     initPage(pages[2], IDD_SETTINGS_PERF,     PerfPageProc);
     initPage(pages[3], IDD_SETTINGS_FOLDER,   FolderPageProc);
+    initPage(pages[4], IDD_SETTINGS_FILEOPS,  FileOpsPageProc);
 
     // Override page titles
     pages[0].dwFlags |= PSP_USETITLE; pages[0].pszTitle = L"表示";
     pages[1].dwFlags |= PSP_USETITLE; pages[1].pszTitle = L"操作";
     pages[2].dwFlags |= PSP_USETITLE; pages[2].pszTitle = L"パフォーマンス";
     pages[3].dwFlags |= PSP_USETITLE; pages[3].pszTitle = L"フォルダ";
+    pages[4].dwFlags |= PSP_USETITLE; pages[4].pszTitle = L"ファイル操作";
 
     PROPSHEETHEADERW psh = {};
     psh.dwSize      = sizeof(PROPSHEETHEADERW);
@@ -534,7 +841,7 @@ bool ShowSettingsPropertySheet(HWND hwndParent, HINSTANCE hInst,
     psh.hwndParent  = hwndParent;
     psh.hInstance   = hInst;
     psh.pszCaption  = L"設定";
-    psh.nPages      = 4;
+    psh.nPages      = 5;
     psh.ppsp        = pages;
 
     const INT_PTR result = PropertySheetW(&psh);

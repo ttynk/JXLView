@@ -942,6 +942,11 @@ std::wstring App::FormatVirtualKey(UINT vk)
     return ::FormatVirtualKey(vk);
 }
 
+HotKey App::ParseHotKey(const wchar_t* text)
+{
+    return ::ParseHotKey(text);
+}
+
 //=============================================================================
 // ShowSettingsDialog  – Phase 8: 設定プロパティシートを開いて変更を適用
 //=============================================================================
@@ -968,6 +973,13 @@ void App::ShowSettingsDialog()
     data.cacheLimitMB      = m_cacheLimitMB;
     data.subfolderDepth    = m_subfolderDepth;
     data.defaultSort       = m_sortMode;
+    for (int i = 0; i < 10; ++i)
+    {
+        data.copyHotKeys[i] = m_copyHotKeys[i];
+        data.moveHotKeys[i] = m_moveHotKeys[i];
+        data.copyPaths[i]   = m_copyPaths[i];
+        data.movePaths[i]   = m_movePaths[i];
+    }
 
     if (!ShowSettingsPropertySheet(m_hwnd, m_hInst, data))
         return;   // キャンセル
@@ -998,6 +1010,11 @@ void App::ShowSettingsDialog()
     m_cacheLimitMB     = data.cacheLimitMB;
     m_subfolderDepth   = data.subfolderDepth;
     m_sortMode         = data.defaultSort;
+    for (int i = 0; i < 10; ++i)
+    {
+        m_copyHotKeys[i] = data.copyHotKeys[i];
+        m_moveHotKeys[i] = data.moveHotKeys[i];
+    }
 
     if (bgChanged)
     {
@@ -1559,6 +1576,19 @@ void App::WriteAllSettings() const
     WritePrivateProfileStringW(L"Navigation", L"Key_ToggleView",
         FormatVirtualKey(m_keyToggleView).c_str(), ini);
 
+    // ── [Copy] / [Move] ホットキー (per-slot)
+    for (int i = 0; i < 10; ++i)
+    {
+        wchar_t hotKey[16];
+        swprintf_s(hotKey, _countof(hotKey), L"Key%d", i + 1);
+        const std::wstring copyHk = ::FormatHotKey(m_copyHotKeys[i]);
+        const std::wstring moveHk = ::FormatHotKey(m_moveHotKeys[i]);
+        WritePrivateProfileStringW(L"Copy",
+            hotKey, copyHk.empty() ? L"" : copyHk.c_str(), ini);
+        WritePrivateProfileStringW(L"Move",
+            hotKey, moveHk.empty() ? L"" : moveHk.c_str(), ini);
+    }
+
     // ── [Prefetch] ─────────────────────────────────────────────────────
     {
         wchar_t buf[12];
@@ -1937,15 +1967,33 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         if (wParam == m_keyToggleView)
             SwitchViewMode(m_viewMode == ViewMode::SingleImage
                            ? ViewMode::VerticalScroll : ViewMode::SingleImage);
-        // Phase 7: digit keys – Shift+1~0 = move, Ctrl+1~0 = copy
-        if ((wParam >= '1' && wParam <= '9') || wParam == '0')
+        // ファイル操作: スロットごとのホットキーを小さい順にチェック (移動得×をコピーより優先)
         {
-            const int slot = (wParam == '0')
-                             ? 9 : static_cast<int>(wParam - '1');
-            if (GetKeyState(VK_SHIFT) & 0x8000)
-                MoveCurrentImage(slot);
-            else if (GetKeyState(VK_CONTROL) & 0x8000)
-                CopyCurrentImage(slot);
+            const UINT pressedVk = static_cast<UINT>(wParam);
+            bool handled = false;
+            auto modOk = [](UINT mod) -> bool
+            {
+                if (mod == 0) return true;
+                return (GetKeyState(static_cast<int>(mod)) & 0x8000) != 0;
+            };
+            for (int i = 0; i < 10 && !handled; ++i)
+            {
+                const HotKey& mk = m_moveHotKeys[i];
+                if (mk.key == pressedVk && modOk(mk.modifier))
+                {
+                    MoveCurrentImage(i);
+                    handled = true;
+                }
+            }
+            for (int i = 0; i < 10 && !handled; ++i)
+            {
+                const HotKey& ck = m_copyHotKeys[i];
+                if (ck.key == pressedVk && modOk(ck.modifier))
+                {
+                    CopyCurrentImage(i);
+                    handled = true;
+                }
+            }
         }
         return 0;
 
@@ -3034,24 +3082,56 @@ void App::StartDragDrop()
 }
 
 //=============================================================================
+// InitDefaultHotKeys  –  [Copy]/[Move] スロットにデフォルトキーを設定 (Ctrl/Shift+数字)
+//=============================================================================
+
+void App::InitDefaultHotKeys()
+{
+    for (int i = 0; i < 10; ++i)
+    {
+        const UINT digit = (i == 9) ? UINT('0') : UINT('1') + i;
+        m_copyHotKeys[i] = { VK_CONTROL, digit };
+        m_moveHotKeys[i] = { VK_SHIFT,   digit };
+    }
+}
+
+//=============================================================================
 // LoadFileOperationPaths  –  config.ini [Move] / [Copy] を読み込む (Phase 7)
 //=============================================================================
 
 void App::LoadFileOperationPaths()
 {
+    // まずデフォルトキーを初期化
+    InitDefaultHotKeys();
+
     wchar_t buf[MAX_PATH] = {};
     for (int i = 0; i < 10; ++i)
     {
-        wchar_t key[16];
-        swprintf_s(key, _countof(key), L"Path%d", i + 1);
+        wchar_t pathKey[16], hotKey[16];
+        swprintf_s(pathKey, _countof(pathKey), L"Path%d", i + 1);
+        swprintf_s(hotKey,  _countof(hotKey),  L"Key%d",  i + 1);
 
-        GetPrivateProfileStringW(L"Move", key, L"",
+        GetPrivateProfileStringW(L"Move", pathKey, L"",
             buf, MAX_PATH, m_configPath.c_str());
         m_movePaths[i] = buf;
+        GetPrivateProfileStringW(L"Move", hotKey, L"",
+            buf, MAX_PATH, m_configPath.c_str());
+        if (buf[0] != L'\0')
+        {
+            const HotKey hk = ParseHotKey(buf);
+            if (hk.key != 0) m_moveHotKeys[i] = hk;
+        }
 
-        GetPrivateProfileStringW(L"Copy", key, L"",
+        GetPrivateProfileStringW(L"Copy", pathKey, L"",
             buf, MAX_PATH, m_configPath.c_str());
         m_copyPaths[i] = buf;
+        GetPrivateProfileStringW(L"Copy", hotKey, L"",
+            buf, MAX_PATH, m_configPath.c_str());
+        if (buf[0] != L'\0')
+        {
+            const HotKey hk = ParseHotKey(buf);
+            if (hk.key != 0) m_copyHotKeys[i] = hk;
+        }
     }
 }
 
@@ -3254,9 +3334,10 @@ void App::ShowContextMenu(int x, int y)
             {
                 const int keyNum = (i == 9) ? 0 : (i + 1);
                 wchar_t label[MAX_PATH + 32];
+                const std::wstring moveMod = ::FormatHotKey(m_moveHotKeys[i]);
                 swprintf_s(label, _countof(label),
-                    L"&%d  %s\tShift+%d", keyNum,
-                    m_movePaths[i].c_str(), keyNum);
+                    L"&%d  %s\t%s", keyNum,
+                    m_movePaths[i].c_str(), moveMod.c_str());
                 AppendMenuW(hMove, MF_STRING,
                     static_cast<UINT_PTR>(IDM_MOVE_BASE + i), label);
                 hasMove = true;
@@ -3282,9 +3363,10 @@ void App::ShowContextMenu(int x, int y)
             {
                 const int keyNum = (i == 9) ? 0 : (i + 1);
                 wchar_t label[MAX_PATH + 32];
+                const std::wstring copyMod = ::FormatHotKey(m_copyHotKeys[i]);
                 swprintf_s(label, _countof(label),
-                    L"&%d  %s\tCtrl+%d", keyNum,
-                    m_copyPaths[i].c_str(), keyNum);
+                    L"&%d  %s\t%s", keyNum,
+                    m_copyPaths[i].c_str(), copyMod.c_str());
                 AppendMenuW(hCopy, MF_STRING,
                     static_cast<UINT_PTR>(IDM_COPY_BASE + i), label);
                 hasCopy = true;

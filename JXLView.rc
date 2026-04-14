@@ -110,6 +110,50 @@ BEGIN
 END
 
 // =============================================================================
+// IDD_SETTINGS_FILEOPS  -  ファイル操作ページ
+// =============================================================================
+IDD_SETTINGS_FILEOPS DIALOGEX 0, 0, 260, 220
+STYLE DS_SETFONT | WS_CHILD | WS_CLIPSIBLINGS
+FONT 9, "Segoe UI", 0, 0, 0x1
+BEGIN
+    CONTROL         "", IDC_LIST_FILEOPS_KEYS,
+                    WC_LISTVIEW,
+                    LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
+                    6, 5, 248, 168
+
+    PUSHBUTTON      "変更(&E)...", IDC_BTN_FILEOPS_EDIT, 198, 178, 56, 14
+
+    LTEXT           "※ パスは config.ini の [Copy]/[Move] セクションで設定します。",
+                    IDC_STATIC, 6, 200, 248, 14
+END
+
+// =============================================================================
+// IDD_FILEOPS_KEY_EDIT  -  ホットキー編集ダイアログ
+// =============================================================================
+IDD_FILEOPS_KEY_EDIT DIALOGEX 0, 0, 224, 108
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "ホットキーの変更"
+FONT 9, "Segoe UI", 0, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_STATIC_FILEOPS_INFO,          8,  8, 208, 12
+
+    LTEXT           "修飾キー:",   IDC_STATIC,            8, 28,  42, 12
+    COMBOBOX        IDC_COMBO_FILEOPS_MOD,               54, 26,  60, 60,
+                    CBS_DROPDOWNLIST | WS_VSCROLL
+
+    LTEXT           "キー:",       IDC_STATIC,            8, 48,  42, 12
+    EDITTEXT        IDC_EDIT_FILEOPS_KEY,                54, 46,  72, 14,
+                    ES_CENTER | ES_READONLY
+    PUSHBUTTON      "変更(&K)...", IDC_BTN_FILEOPS_CAPTURE, 130, 46, 54, 14
+
+    LTEXT           "※「なし」を選ぶと修飾キーなしで動作します。",
+                    IDC_STATIC,                           8, 66, 208, 12
+
+    DEFPUSHBUTTON   "OK",         IDOK,                  56, 84,  50, 14
+    PUSHBUTTON      "キャンセル", IDCANCEL,              112, 84,  50, 14
+END
+
+// =============================================================================
 // IDD_SETTINGS_PERF  -  パフォーマンスページ
 // =============================================================================
 IDD_SETTINGS_PERF DIALOGEX 0, 0, 260, 160

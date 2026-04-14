@@ -32,6 +32,13 @@ struct SettingsData
     // [Folder] ────────────────────────────────────────────────────────────────
     int              subfolderDepth    = 0;
     SortMode         defaultSort       = SortMode::NameAsc;
+
+    // [FileOps] ファイル操作 ホットキー (per slot) ──────────────────────────
+    HotKey           copyHotKeys[10];  // コピー先 スロットごとのホットキー
+    HotKey           moveHotKeys[10];  // 移動先 スロットごとのホットキー
+    // 表示用パス（読み出しのみ）
+    std::wstring     copyPaths[10];
+    std::wstring     movePaths[10];
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -39,6 +46,10 @@ struct SettingsData
 // ─────────────────────────────────────────────────────────────────────────────
 UINT         ParseVirtualKey(const wchar_t* name);
 std::wstring FormatVirtualKey(UINT vk);
+
+// HotKey (modifier+key) helpers
+HotKey       ParseHotKey(const wchar_t* text);   // "Ctrl+C" -> {VK_CONTROL, 'C'}
+std::wstring FormatHotKey(const HotKey& hk);     // {VK_CONTROL, 'C'} -> "Ctrl+C"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Settings property sheet entry-point

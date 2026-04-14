@@ -51,6 +51,15 @@ struct ImageSlot
 };
 
 //=============================================================================
+// HotKey – modifier (Ctrl/Shift/Alt/0=none) + virtual key (0=unset)
+//=============================================================================
+struct HotKey
+{
+    UINT modifier = 0;  // VK_CONTROL / VK_SHIFT / VK_MENU / 0
+    UINT key      = 0;  // virtual key code; 0 = unset / disabled
+};
+
+//=============================================================================
 // Application class encapsulating all Win32 / Direct2D / WIC state.
 //=============================================================================
 class App
@@ -200,10 +209,12 @@ private:
     int              m_subfolderDepth   = 0;         // [Folder] SubfolderDepth
 
     //------------------------------------------------------------------------
-    // Phase 7: ファイル操作 宛先パス
+    // Phase 7: ファイル操作 宛先パス + ホットキー
     //------------------------------------------------------------------------
-    std::wstring  m_movePaths[10];   // [Move] Path1..Path10
-    std::wstring  m_copyPaths[10];   // [Copy] Path1..Path10
+    std::wstring  m_movePaths[10];    // [Move] Path1..Path10
+    std::wstring  m_copyPaths[10];    // [Copy] Path1..Path10
+    HotKey        m_copyHotKeys[10];  // [Copy] Key1..Key10
+    HotKey        m_moveHotKeys[10];  // [Move] Key1..Key10
 
     //------------------------------------------------------------------------
     // Drag-out state (Phase 7.5)
@@ -308,6 +319,8 @@ private:
     HRESULT CreateCheckerBrush();
     static UINT             ParseVirtualKey(const wchar_t* name);
     static std::wstring     FormatVirtualKey(UINT vk);
+    static HotKey           ParseHotKey(const wchar_t* text);
+    void InitDefaultHotKeys();  // [Copy]/[Move] スロットにデフォルトキーを設定
 
     //------------------------------------------------------------------------
     // Window layout (config.ini [Window])

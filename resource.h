@@ -8,6 +8,8 @@
 #define IDD_SETTINGS_PERF      102   // パフォーマンスページ
 #define IDD_SETTINGS_FOLDER    103   // フォルダページ
 #define IDD_KEY_CAPTURE        104   // キーキャプチャダイアログ
+#define IDD_SETTINGS_FILEOPS   105   // ファイル操作ページ
+#define IDD_FILEOPS_KEY_EDIT   106   // ホットキー編集ダイアログ
 
 // ─────────────────────────────────────────────────────────────────────────────
 // IDD_SETTINGS_VIEW  (表示ページ)
@@ -39,6 +41,20 @@
 #define IDC_BTN_KEY_PREV     307
 #define IDC_EDIT_KEY_TOGGLE  308
 #define IDC_BTN_KEY_TOGGLE   309
+
+// ──────────────────────────────────────────────────────────────────────────────
+// IDD_SETTINGS_FILEOPS  (ファイル操作ページ)
+// ──────────────────────────────────────────────────────────────────────────────
+#define IDC_LIST_FILEOPS_KEYS  700
+#define IDC_BTN_FILEOPS_EDIT   701
+
+// ──────────────────────────────────────────────────────────────────────────────
+// IDD_FILEOPS_KEY_EDIT  (ホットキー編集ダイアログ)
+// ──────────────────────────────────────────────────────────────────────────────
+#define IDC_STATIC_FILEOPS_INFO  710
+#define IDC_COMBO_FILEOPS_MOD    711
+#define IDC_EDIT_FILEOPS_KEY     712
+#define IDC_BTN_FILEOPS_CAPTURE  713
 
 // ─────────────────────────────────────────────────────────────────────────────
 // IDD_SETTINGS_PERF  (パフォーマンスページ)

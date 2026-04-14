@@ -26,6 +26,37 @@ namespace
         { L"VK_F7",  VK_F7  }, { L"VK_F8",  VK_F8  }, { L"VK_F9",  VK_F9  },
         { L"VK_F10", VK_F10 }, { L"VK_F11", VK_F11 }, { L"VK_F12", VK_F12 },
     };
+
+    // ─── キーキャプチャ用フック ──────────────────────────────────────────────
+    HHOOK s_keyCaptureHook = nullptr;
+    HWND  s_keyCaptureHwnd = nullptr;
+
+    LRESULT CALLBACK KeyCaptureHookProc(int code, WPARAM wParam, LPARAM lParam)
+    {
+        // lParam bit 31 が 1 → key-up。key-down のみ処理する
+        if (code >= 0 && !(lParam & 0x80000000))
+        {
+            const UINT vk = static_cast<UINT>(wParam);
+            switch (vk)
+            {
+            case VK_SHIFT:    case VK_CONTROL:  case VK_MENU:
+            case VK_LSHIFT:   case VK_RSHIFT:
+            case VK_LCONTROL: case VK_RCONTROL:
+            case VK_LMENU:    case VK_RMENU:
+            case VK_CAPITAL:  case VK_NUMLOCK:  case VK_SCROLL:
+            case VK_LWIN:     case VK_RWIN:
+            case VK_RETURN:   case VK_ESCAPE:
+                // 修飾キー・ダイアログ操作キーは無視し通常処理に委ねる
+                break;
+            default:
+                if (s_keyCaptureHwnd)
+                    PostMessageW(s_keyCaptureHwnd, WM_APP,
+                                 static_cast<WPARAM>(vk), 0);
+                break;
+            }
+        }
+        return CallNextHookEx(s_keyCaptureHook, code, wParam, lParam);
+    }
 } // namespace
 
 UINT ParseVirtualKey(const wchar_t* name)
@@ -175,22 +206,15 @@ static INT_PTR CALLBACK KeyCaptureDlgProc(
         auto* p = reinterpret_cast<KeyCaptureParam*>(lParam);
         SetWindowLongPtrW(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(p));
         SetDlgItemTextW(hwnd, IDC_STATIC_KEY_CURRENT, FormatVirtualKey(p->vk).c_str());
+        // 子コントロールへのキー入力も捕捉するためにスレッドローカルフックを設置
+        s_keyCaptureHwnd = hwnd;
+        s_keyCaptureHook = SetWindowsHookExW(WH_KEYBOARD, KeyCaptureHookProc,
+                                             nullptr, GetCurrentThreadId());
         return TRUE;
     }
-    case WM_KEYDOWN:
+    case WM_APP:
     {
-        // Ignore lone modifier keys
-        switch (wParam) {
-        case VK_SHIFT: case VK_CONTROL: case VK_MENU:
-        case VK_LSHIFT: case VK_RSHIFT:
-        case VK_LCONTROL: case VK_RCONTROL:
-        case VK_LMENU: case VK_RMENU:
-        case VK_CAPITAL: case VK_NUMLOCK: case VK_SCROLL:
-        case VK_LWIN: case VK_RWIN:
-            return TRUE;
-        default:
-            break;
-        }
+        // KeyCaptureHookProc から転送されたキーコードを反映
         auto* p = reinterpret_cast<KeyCaptureParam*>(
             GetWindowLongPtrW(hwnd, DWLP_USER));
         if (p) p->vk = static_cast<UINT>(wParam);
@@ -200,7 +224,24 @@ static INT_PTR CALLBACK KeyCaptureDlgProc(
     }
     case WM_COMMAND:
         if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL)
+        {
+            if (s_keyCaptureHook)
+            {
+                UnhookWindowsHookEx(s_keyCaptureHook);
+                s_keyCaptureHook = nullptr;
+                s_keyCaptureHwnd = nullptr;
+            }
             EndDialog(hwnd, LOWORD(wParam));
+        }
+        return TRUE;
+    case WM_DESTROY:
+        // 安全のため: フックが残っていれば解除
+        if (s_keyCaptureHook)
+        {
+            UnhookWindowsHookEx(s_keyCaptureHook);
+            s_keyCaptureHook = nullptr;
+            s_keyCaptureHwnd = nullptr;
+        }
         return TRUE;
     }
     return FALSE;
@@ -647,7 +688,7 @@ static INT_PTR CALLBACK FileOpsKeyEditDlgProc(
 // ListViewの列定義
 namespace
 {
-    enum { FOPS_COL_KIND, FOPS_COL_NUM, FOPS_COL_PATH, FOPS_COL_KEY, FOPS_COL_COUNT };
+    enum { FOPS_COL_KIND, FOPS_COL_NUM, FOPS_COL_KEY, FOPS_COL_COUNT };
     // ListViewアイテム番号: 0-9=コピースロット, 10-19=移動スロット
     inline bool isCopyItem(int iItem) { return iItem < 10; }
     inline int  slotIndex(int iItem)  { return iItem < 10 ? iItem : iItem - 10; }
@@ -659,8 +700,6 @@ static void FileOpsUpdateListItem(HWND hList, int iItem, SettingsData* pData)
     const bool isCopy = isCopyItem(iItem);
     const int  slot   = slotIndex(iItem);
 
-    const std::wstring& path = isCopy
-        ? pData->copyPaths[slot] : pData->movePaths[slot];
     const HotKey& hk = isCopy
         ? pData->copyHotKeys[slot] : pData->moveHotKeys[slot];
 
@@ -682,13 +721,7 @@ static void FileOpsUpdateListItem(HWND hList, int iItem, SettingsData* pData)
     lvi.pszText  = numBuf;
     ListView_SetItem(hList, &lvi);
 
-    // 列 2: パス
-    std::wstring pathDisp = path.empty() ? L"(未設定)" : path;
-    lvi.iSubItem = FOPS_COL_PATH;
-    lvi.pszText  = const_cast<LPWSTR>(pathDisp.c_str());
-    ListView_SetItem(hList, &lvi);
-
-    // 列 3: ホットキー
+    // 列 2: ホットキー
     lvi.iSubItem = FOPS_COL_KEY;
     lvi.pszText  = const_cast<LPWSTR>(keyStr.c_str());
     ListView_SetItem(hList, &lvi);
@@ -703,13 +736,11 @@ static void FileOpsEditSelected(HWND hwnd, HWND hList, SettingsData* pData)
     const int  slot   = slotIndex(iItem);
     HotKey& hk = isCopy ? pData->copyHotKeys[slot] : pData->moveHotKeys[slot];
 
-    wchar_t infoText[128];
+    wchar_t infoText[64];
     const int slotNum = slot + 1;
     swprintf_s(infoText, _countof(infoText),
-        L"%s先 %d (%s)",
-        isCopy ? L"コピー" : L"移動", slotNum,
-        (isCopy ? pData->copyPaths[slot] : pData->movePaths[slot]).empty()
-            ? L"未設定" : (isCopy ? pData->copyPaths[slot] : pData->movePaths[slot]).c_str());
+        L"%s先 %d",
+        isCopy ? L"コピー" : L"移動", slotNum);
 
     FileOpsKeyEditParam param{ infoText, hk };
     const INT_PTR res = DialogBoxParamW(
@@ -747,16 +778,13 @@ static INT_PTR CALLBACK FileOpsPageProc(
             LVCOLUMNW col = {};
             col.mask = LVCF_TEXT | LVCF_WIDTH;
 
-            col.cx = 52;  col.pszText = const_cast<LPWSTR>(L"種類");
+            col.cx = 80;  col.pszText = const_cast<LPWSTR>(L"種類");
             ListView_InsertColumn(hList, FOPS_COL_KIND, &col);
 
-            col.cx = 28;  col.pszText = const_cast<LPWSTR>(L"#");
+            col.cx = 36;  col.pszText = const_cast<LPWSTR>(L"#");
             ListView_InsertColumn(hList, FOPS_COL_NUM, &col);
 
-            col.cx = 142; col.pszText = const_cast<LPWSTR>(L"パス");
-            ListView_InsertColumn(hList, FOPS_COL_PATH, &col);
-
-            col.cx = 90;  col.pszText = const_cast<LPWSTR>(L"ホットキー");
+            col.cx = 126; col.pszText = const_cast<LPWSTR>(L"ホットキー");
             ListView_InsertColumn(hList, FOPS_COL_KEY, &col);
         }
 
